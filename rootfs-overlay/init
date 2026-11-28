@@ -28,8 +28,8 @@ export PATH
 [ -c /dev/kmsg ] && exec 2>/dev/kmsg
 
 klog() {
-	printf '[V32] %s\n' "$1" > /dev/kmsg 2>/dev/null
-	printf '[V32] %s\n' "$1" > /tmp/v23.log 2>/dev/null
+	printf '[V33] %s\n' "$1" > /dev/kmsg 2>/dev/null
+	printf '[V33] %s\n' "$1" > /tmp/v23.log 2>/dev/null
 	sleep 1
 }
 
@@ -85,6 +85,14 @@ OKLIST=""
 # insmod tool diagnostics first: which binary, is it executable, ELF?
 klog "insmod path=$(command -v insmod) ls=$(ls -l /sbin/insmod 2>&1 | head -c 80)"
 klog "ko size=$(ls -l /kmodule/patch.ko 2>&1 | head -c 60)"
+# v33 THE FIX: kmod refuses to load unless /lib/modules/$(uname -r) exists
+# ("Failed to find the folder holding the modules"). Our root has only
+# lib/modules/6.12.112. Overlay a tmpfs on /lib/modules and create the
+# running-kernel dir so kmod accepts explicit-path insmod.
+RUNV=$(uname -r 2>/dev/null)
+mount -t tmpfs tmpfs /lib/modules 2>/dev/null
+mkdir -p /lib/modules/$RUNV 2>/dev/null
+klog "moddir rc=$? uname=$RUNV ls=$(ls /lib/modules/ 2>&1 | tr '\n' ',')"
 for pass in 1 2 3; do
 	for m in patch tm_128s bspdriver switch netdriver tun shellproc; do
 		f=/kmodule/$m.ko
