@@ -28,8 +28,8 @@ export PATH
 [ -c /dev/kmsg ] && exec 2>/dev/kmsg
 
 klog() {
-	printf '[V36] %s\n' "$1" > /dev/kmsg 2>/dev/null
-	printf '[V36] %s\n' "$1" > /tmp/v23.log 2>/dev/null
+	printf '[V37] %s\n' "$1" > /dev/kmsg 2>/dev/null
+	printf '[V37] %s\n' "$1" > /tmp/v23.log 2>/dev/null
 	sleep 1
 }
 
@@ -73,6 +73,23 @@ klog "watchdog probe path=$WDPATH"
 		sleep 3
 	done
 ) &
+
+# v37 KILL THE DOG: system was hard-rebooted at ~t+130s ("Restarting system").
+# vendor zx_wdt is a custom watchdog: /proc/watchdog/ctrl & /proc/zx_wdt/ctrl.
+# Try every plausible way to disable it, keep trying forever.
+(
+	while :; do
+		printf 'watchdog=disable' > /proc/watchdog/ctrl 2>/dev/null
+		printf 'watchdog=disable' > /proc/zx_wdt/ctrl 2>/dev/null
+		printf 'disable' > /proc/watchdog/ctrl 2>/dev/null
+		printf 'feeddog\n' > /proc/watchdog/ctrl 2>/dev/null
+		printf 'feeddog\n' > /proc/zx_wdt/ctrl 2>/dev/null
+		printf 'off' > /proc/watchdog/ctrl 2>/dev/null
+		printf 'V' > /dev/watchdog 2>/dev/null
+		sleep 5
+	done
+) &
+klog "watchdog kill attempts scheduled"
 
 # ---------- THE FIX: load OUR OWN 4.19.136 drivers from /kmodule/ ----------
 RUNV=$(uname -r 2>/dev/null)
@@ -158,27 +175,31 @@ for n in /sys/class/net/*; do
 	ping -c 2 -W 2 192.168.1.254 >/dev/null 2>&1 && klog "PING-OK $d"
 done
 
-# ---------- remote access (v36: let errors reach kmsg!) ----------
-klog "dev urandom=$([ -e /dev/urandom ] && echo yes || echo NO) null=$([ -e /dev/null ] && echo yes || echo NO) ptmx=$([ -e /dev/ptmx ] && echo yes || echo NO)"
+# ---------- remote access (v37) ----------
+# v37 FIX: "Early exit: String too long" = CI pre-baked OPENSSH-format host
+# keys, but this dropbear only reads its own format (dd-wrt ticket #3802).
+# Root fs is read-only, so overlay a tmpfs on /etc/dropbear and regen there.
+klog "dev urandom=$([ -e /dev/urandom ] && echo yes || echo NO) ptmx=$([ -e /dev/ptmx ] && echo yes || echo NO)"
 klog "passwd root line: $(grep '^root' /etc/passwd 2>&1 | head -c 80)"
 mkdir -p /etc/dropbear 2>/dev/null
-[ -e /etc/dropbear/dropbear_rsa_host_key ] ||
-	dropbearkey -t rsa -f /etc/dropbear/dropbear_rsa_host_key >/dev/null 2>&1
-# v36: NO redirect -> dropbear -E diagnostics flow into /dev/kmsg via inherited fd2
+mount -t tmpfs tmpfs /etc/dropbear 2>/dev/null && klog "tmpfs on /etc/dropbear ok"
+dropbearkey -t rsa -s 2048 -f /etc/dropbear/dropbear_rsa_host_key >/dev/null 2>&1
+klog "dropbearkey rc=$? key=$(ls -l /etc/dropbear/ 2>&1 | head -c 100)"
 /usr/sbin/dropbear -F -E -p 22 &
-klog "dropbear attempted on :22 rc-so-far"
+klog "dropbear attempted on :22"
 
 # netshell: static ARM helper on :23, let its stderr show too
 /usr/sbin/netshell &
 klog "netshell attempted on :23"
 
-# v36 fallback: busybox telnetd (zero-dependency remote shell on 2323)
-/usr/sbin/telnetd -l /bin/sh -p 2323 >/dev/null 2>&1 || busybox telnetd -l /bin/sh -p 2323 >/dev/null 2>&1
+# v37 fallback: busybox telnetd (zero-dependency remote shell on 2323),
+# stderr into kmsg so a failure is visible
+/usr/sbin/telnetd -l /bin/sh -p 2323 2>/dev/kmsg || busybox telnetd -l /bin/sh -p 2323 2>/dev/kmsg
 klog "telnetd attempted on :2323"
 
 sleep 3
 klog "svc ps: $(ps 2>&1 | grep -E 'dropbear|netshell|telnetd' | grep -v grep | tr '\n' ';')"
-klog "svc netstat: $(netstat -lnt 2>&1 | head -c 160)"
+klog "svc netstat: $(netstat -lnt 2>&1 | tail -n +3 | head -c 160)"
 klog "proc/net/tcp listeners: $(grep -c ':0000 00000000:001[6-7]' /proc/net/tcp 2>/dev/null)/$(grep -c ':0000' /proc/net/tcp 2>/dev/null)"
 
 # ---------- liveness loop: PID1 NEVER exits ----------
