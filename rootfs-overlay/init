@@ -1,5 +1,5 @@
 #!/bin/sh
-# Bring-up init v31 for the ZTE F673AV9a (vendor 4.19.136 kernel, no console).
+# Bring-up init v35 for the ZTE F673AV9a (vendor 4.19.136 kernel, no console).
 #
 # THE BIG FINDING (2026-11-28, local rootfs analysis):
 #   * Our OWN rootfs (rf35.tar.gz, flashed to board) already contains
@@ -28,8 +28,8 @@ export PATH
 [ -c /dev/kmsg ] && exec 2>/dev/kmsg
 
 klog() {
-	printf '[V34] %s\n' "$1" > /dev/kmsg 2>/dev/null
-	printf '[V34] %s\n' "$1" > /tmp/v23.log 2>/dev/null
+	printf '[V35] %s\n' "$1" > /dev/kmsg 2>/dev/null
+	printf '[V35] %s\n' "$1" > /tmp/v23.log 2>/dev/null
 	sleep 1
 }
 
@@ -78,20 +78,21 @@ klog "watchdog probe path=$WDPATH"
 RUNV=$(uname -r 2>/dev/null)
 klog "running kernel=$RUNV - loading /kmodule/*.ko (native 4.19 drivers)"
 klog "kmodule dir: $(ls /kmodule 2>/dev/null | tr '\n' ',' )"
-
-# vendor dependency order: patch -> tm_128s -> bsp -> switch -> net -> tun -> shellproc
-# run several passes: later passes satisfy deps loaded in earlier ones
-OKLIST=""
-# insmod tool diagnostics first: which binary, is it executable, ELF?
-klog "insmod path=$(command -v insmod) ls=$(ls -l /sbin/insmod 2>&1 | head -c 80)"
-# v34 DECISIVE: is this kernel actually the one these .kos were built for?
-# kallsyms lists EVERY kernel symbol (exported or not). If lan_up /
-# g_pon_work_mode / switch_skb_recv are absent here, the /kmodule/*.kos
-# belong to a DIFFERENT vendor kernel build and we must find that kernel.
+# v35 BREAKTHROUGH (2026-11-29): vendor rootfs /etc/rcS.d/S99modules revealed
+# the REAL load order. The 7 loose .kos we had were a subset: the missing
+# BASE module is plat_128s.ko (from /kmoduletmp/kmodule.img squashfs in the
+# vendor kernel2 partition) - it exports serdes_*, fpga_*, lan_up,
+# g_pon_work_mode, g_portEnStatus, g_tm_init_flag, g_geInitFlag,
+# switch_skb_recv, register_omci_oam_handle. Without it tm_128s/switch/
+# netdriver all fail with "Unknown symbol".
+# Vendor order: bspdriver(S43) -> tagparam_mod, tun, plat_128s, zx_ponreg,
+#   peripheral, tm_128s -> ifconfig pon up -> netdriver -> ifconfig sw up
+#   -> switch -> optical ...
+# v34 DECISIVE kallsyms probe retained for confirmation.
 if [ -r /proc/kallsyms ]; then
 	KTOTAL=$(wc -l < /proc/kallsyms 2>/dev/null)
 	klog "kallsyms total=$KTOTAL"
-	for s in lan_up g_pon_work_mode switch_skb_recv fpga_read_reg fastForward register_omci_oam_handle hff_hook lan_up_port g_portEnStatus xpon_netif_rx; do
+	for s in lan_up g_pon_work_mode switch_skb_recv serdes_set_rx_prbs_mode; do
 		H=$(grep -c " $s\$" /proc/kallsyms 2>/dev/null)
 		klog "ksym $s=$H"
 	done
@@ -99,16 +100,15 @@ else
 	klog "kallsyms NOT readable"
 fi
 klog "ko size=$(ls -l /kmodule/patch.ko 2>&1 | head -c 60)"
+# v35: vendor rcS order (S43BSPDriver then S99modules), multi-pass retry
 # v33 THE FIX: kmod refuses to load unless /lib/modules/$(uname -r) exists
-# ("Failed to find the folder holding the modules"). Our root has only
-# lib/modules/6.12.112. Overlay a tmpfs on /lib/modules and create the
-# running-kernel dir so kmod accepts explicit-path insmod.
 RUNV=$(uname -r 2>/dev/null)
 mount -t tmpfs tmpfs /lib/modules 2>/dev/null
 mkdir -p /lib/modules/$RUNV 2>/dev/null
 klog "moddir rc=$? uname=$RUNV ls=$(ls /lib/modules/ 2>&1 | tr '\n' ',')"
+OKLIST=""
 for pass in 1 2 3; do
-	for m in patch tm_128s bspdriver switch netdriver tun shellproc; do
+	for m in patch shellproc bspdriver tagparam_mod tun plat_128s zx_ponreg peripheral tm_128s netdriver switch; do
 		f=/kmodule/$m.ko
 		[ -e "$f" ] || continue
 		case " $OKLIST " in
@@ -124,6 +124,10 @@ for pass in 1 2 3; do
 	done
 done
 klog "loaded=[$OKLIST]"
+
+# vendor S99modules: bring up PON + switch netdevs before/after netdriver
+klog "ifconfig pon: $(ifconfig pon up 2>&1 | head -c 60)"
+klog "ifconfig sw:  $(ifconfig sw up 2>&1 | head -c 60)"
 
 # also try any other .ko in /kmodule (non-standard extras)
 for f in /kmodule/*.ko; do
