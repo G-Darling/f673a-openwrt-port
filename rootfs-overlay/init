@@ -28,8 +28,8 @@ export PATH
 [ -c /dev/kmsg ] && exec 2>/dev/kmsg
 
 klog() {
-	printf '[V33] %s\n' "$1" > /dev/kmsg 2>/dev/null
-	printf '[V33] %s\n' "$1" > /tmp/v23.log 2>/dev/null
+	printf '[V34] %s\n' "$1" > /dev/kmsg 2>/dev/null
+	printf '[V34] %s\n' "$1" > /tmp/v23.log 2>/dev/null
 	sleep 1
 }
 
@@ -84,6 +84,20 @@ klog "kmodule dir: $(ls /kmodule 2>/dev/null | tr '\n' ',' )"
 OKLIST=""
 # insmod tool diagnostics first: which binary, is it executable, ELF?
 klog "insmod path=$(command -v insmod) ls=$(ls -l /sbin/insmod 2>&1 | head -c 80)"
+# v34 DECISIVE: is this kernel actually the one these .kos were built for?
+# kallsyms lists EVERY kernel symbol (exported or not). If lan_up /
+# g_pon_work_mode / switch_skb_recv are absent here, the /kmodule/*.kos
+# belong to a DIFFERENT vendor kernel build and we must find that kernel.
+if [ -r /proc/kallsyms ]; then
+	KTOTAL=$(wc -l < /proc/kallsyms 2>/dev/null)
+	klog "kallsyms total=$KTOTAL"
+	for s in lan_up g_pon_work_mode switch_skb_recv fpga_read_reg fastForward register_omci_oam_handle hff_hook lan_up_port g_portEnStatus xpon_netif_rx; do
+		H=$(grep -c " $s\$" /proc/kallsyms 2>/dev/null)
+		klog "ksym $s=$H"
+	done
+else
+	klog "kallsyms NOT readable"
+fi
 klog "ko size=$(ls -l /kmodule/patch.ko 2>&1 | head -c 60)"
 # v33 THE FIX: kmod refuses to load unless /lib/modules/$(uname -r) exists
 # ("Failed to find the folder holding the modules"). Our root has only
