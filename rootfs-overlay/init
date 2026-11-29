@@ -248,6 +248,12 @@ klog "proc/net/tcp listeners: $(grep -c ':0000 00000000:001[6-7]' /proc/net/tcp 
 # This is the strongest fallback while TCP refuses connections.
 [ -c /dev/console ] && setsid sh -i </dev/console >/dev/console 2>&1 &
 klog "uart shell attempted on console"
+# v63: console may not be bound to ttyS0 on this platform (kernel printk is
+# dead even under vendor). Give ttyS0 itself a shell - TX may be dead but the
+# RX path is what we need (blind commands like reboot/config from the PC).
+[ -c /dev/ttyS0 ] || mknod /dev/ttyS0 c 4 64 2>/dev/null
+[ -c /dev/ttyS0 ] && setsid sh -i </dev/ttyS0 >/dev/ttyS0 2>&1 &
+klog "uart shell attempted on ttyS0"
 
 # v40: dropbear keepalive daemon - it died once after ~1 day of uptime
 (
@@ -328,6 +334,41 @@ klog "sw-mac2: $(head -c 240 /tmp/sw_mac2.txt | tr '\n' ';')"
 klog "net-sw2: carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null) $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}')"
 klog "arp2: $(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 130 | tr '\n' ';')"
 
+# v63 THE REAL FIX: run vendor's OWN config daemon "pc" (60KB, deps:
+# liblog.so libcommfun.so libsha256.so libc) - it performs the complete
+# switch/VLAN/bridge ioctl sequence that made the vendor system LAN-work.
+# Needs /userconfig (jffs2 on mtdblock5) for db_default_cfg.xml etc.
+# pc logs via Klogfile -> kernel printk ring, so its output is minable.
+mkdir -p /userconfig/cfg /var/run /var/log /var/tmp /var/ct/tmp /var/osstmp /upgtempfile 2>/dev/null
+[ -e /dev/mtdblock5 ] || {
+	TM5=$(awk '$NF=="\"others\""{n=$1; sub(":","",n); sub("mtd","",n); print n}' /proc/mtd | head -1)
+	[ -n "$TM5" ] && mknod /dev/mtdblock5 b 31 $((TM5 * 16)) 2>/dev/null
+}
+mount -t jffs2 /dev/mtdblock5 /userconfig 2>/dev/null
+klog "userconfig: rc=$? ls=$(ls /userconfig 2>&1 | tr '\n' ',' | head -c 90)"
+ETHMAJ=$(awk '/ethdriver/{print $1}' /proc/devices 2>/dev/null | head -1)
+if [ -n "$ETHMAJ" ]; then
+	mknod /dev/ethdriver c "$ETHMAJ" 0 2>/dev/null
+	klog "ethdriver mknod major=$ETHMAJ"
+else
+	klog "ethdriver NOT in /proc/devices"
+fi
+"$VB/ld-2.26.so" --library-path "$VB" "$VB/pc" >/tmp/pc.out 2>&1 &
+klog "pc launched"
+sleep 10
+klog "pc ps: $(ps 2>&1 | grep -v grep | grep -w pc | head -c 100 | tr '\n' ';')"
+klog "pc out: $(head -c 200 /tmp/pc.out 2>/dev/null | tr '\n' ';')"
+# did pc bring the datapath up?
+klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
+klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
+klog "pc-arp: $(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 130 | tr '\n' ';')"
+ping -c 3 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
+ARPFL=$(grep 192.168.1.254 /proc/net/arp 2>/dev/null | awk '{print $3}' | head -1)
+if [ -n "$ARPFL" ] && [ "$ARPFL" != "incomplete" ]; then
+	: > /tmp/netok
+	klog "netok: ARP complete ($ARPFL) - residency flag written"
+fi
+
 # v60 log-tail diagnostics: these run LAST so the ring buffer cannot eat them.
 klog "final: TRC=$TRC TDIR=$TDIR_OK mtd3dev=$(ls -la /dev/mtdblock3 2>&1 | head -c 60)"
 klog "final: mtd-table=$(cat /proc/mtd 2>&1 | tr '\n' ';' | head -c 220)"
@@ -336,7 +377,9 @@ klog "final: paramtag-file=$(ls -la /tagparam/paramtag 2>&1 | head -c 70)"
 klog "final: mounts=$(grep -a 'tagparam\|jffs2' /proc/mounts 2>&1 | head -c 160 | tr '\n' ';')"
 klog "final: seen-copy=$(ls -la /tmp/paramtag.seen 2>&1 | head -c 70)"
 [ -f /tmp/paramtag.seen ] && klog "final: paramtag-head=$(head -c 120 /tmp/paramtag.seen 2>&1 | tr '\n' ' ')"
-[ -f /tmp/paramtag.seen ] && klog "final: paramtag-od=$(od -A x -t x1 /tmp/paramtag.seen 2>/dev/null | head -c 220 | tr '\n' ';')"
+# v63: busybox here has no od - use hexdump -e, fallback to printable filter
+[ -f /tmp/paramtag.seen ] && klog "final: paramtag-hex=$(hexdump -v -e '16/1 "%02x" " "' -e '"\n"' /tmp/paramtag.seen 2>/dev/null | head -c 420 | tr '\n' ';')"
+[ -f /tmp/paramtag.seen ] && klog "final: paramtag-pr=$(head -c 392 /tmp/paramtag.seen 2>/dev/null | tr -c '[:print:]' '.' | tr '\n' ' ' | head -c 260)"
 klog "final: ksyms=$(grep -E ' lan_up$| lan_up_port$| g_pon_work_mode$' /proc/kallsyms 2>/dev/null | head -c 140 | tr '\n' ';')"
 
 # ---------- liveness loop: PID1 NEVER exits ----------
@@ -356,6 +399,14 @@ while :; do
 	# v62: rx monitor - does the PC traffic ever reach sw? (ring-safe at tail)
 	if [ $((i % 10)) -eq 5 ]; then
 		klog "rx-mon: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s", $1,$2,$9,$10}') arp=$(grep 192.168.1.254 /proc/net/arp 2>/dev/null | awk '{print $4}')"
+	fi
+	# v63: grant residency the moment the datapath actually completes ARP
+	if [ ! -e /tmp/netok ]; then
+		AF=$(grep 192.168.1.254 /proc/net/arp 2>/dev/null | awk '{print $3}' | head -1)
+		if [ -n "$AF" ] && [ "$AF" != "incomplete" ]; then
+			: > /tmp/netok
+			klog "netok: ARP complete ($AF) in liveness loop - residency flag written"
+		fi
 	fi
 	i=$((i + 1))
 	sleep 3
