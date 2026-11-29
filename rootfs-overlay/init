@@ -42,21 +42,30 @@ mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /tmp 2>/dev/null
 mount -t tmpfs tmpfs /var/run 2>/dev/null
 
-# v59 ROOT CAUSE: vendor S00tagparam mounts mtdblock3 -> /tagparam. Without it,
-# tagparam_mod PSI_GET_STR fails (iRet=-2), lan_up falls back to 0, all 4 MACs
-# stay link down -> sw rx=0. Mount it BEFORE tagparam_mod is insmod'ed.
+# v59/v60 ROOT CAUSE: vendor S00tagparam mounts mtdblock3 -> /tagparam. Without
+# it tagparam_mod PSI_GET_STR fails (iRet=-2), lan_up falls back to 0, all 4
+# MACs stay link down -> sw rx=0. Mount BEFORE tagparam_mod is insmod'ed.
+# v60: rootfs is likely READ-ONLY -> mkdir silently failed in v59. Remount rw
+# first, and record results in vars that are printed at the log TAIL (early
+# klog lines get overwritten by the ring buffer).
+TRC=no-run
+TDIR_OK=no
+mount -o remount,rw / 2>/dev/null
 mkdir -p /tagparam /userconfig 2>/dev/null
+[ -d /tagparam ] && TDIR_OK=yes
 if [ -e /dev/mtdblock3 ]; then
 	mount -t jffs2 /dev/mtdblock3 /tagparam 2>/dev/null
-	klog "tagparam: mount mtdblock3 rc=$? files=$(ls /tagparam 2>/dev/null | head -c 100 | tr '\n' ',')"
+	TRC=$?
 else
-	klog "tagparam: /dev/mtdblock3 MISSING (mknod fallback)"
-	# devtmpfs may not create it; find tagparam partition number from /proc/mtd
 	TM3=$(awk '/tagparam/{n=$1; sub(":","",n); sub("mtd","",n); print n}' /proc/mtd 2>/dev/null | head -1)
 	[ -n "$TM3" ] && mknod /dev/mtdblock3 b 31 $((TM3*16)) 2>/dev/null
 	mount -t jffs2 /dev/mtdblock3 /tagparam 2>/dev/null
-	klog "tagparam: fallback mtd=$TM3 mount rc=$? files=$(ls /tagparam 2>/dev/null | head -c 100 | tr '\n' ',')"
+	TRC=$?
 fi
+klog "tagparam early: TRC=$TRC TDIR=$TDIR_OK"
+# evidence snapshot for the log-tail diagnostics (ring-safe)
+[ $TRC = 0 ] && cp /tagparam/paramtag /tmp/paramtag.seen 2>/dev/null
+
 
 # ---------- watchdog: per-feed single writes ----------
 WDNODE=no
@@ -288,6 +297,15 @@ klog "sw-pmac1: $($VBIN -showpmac </dev/null 2>&1 | head -c 180 | tr '\n' ';')"
 ping -c 4 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
 sleep 2
 klog "sw-mac2: $($VBIN -listmac </dev/null 2>&1 | head -c 220 | tr '\n' ';')"
+
+# v60 log-tail diagnostics: these run LAST so the ring buffer cannot eat them.
+klog "final: TRC=$TRC TDIR=$TDIR_OK mtd3dev=$(ls -la /dev/mtdblock3 2>&1 | head -c 60)"
+klog "final: mtd-table=$(cat /proc/mtd 2>&1 | tr '\n' ';' | head -c 220)"
+klog "final: tagparam-dir=$(ls /tagparam 2>&1 | tr '\n' ',' | head -c 90)"
+klog "final: paramtag-file=$(ls -la /tagparam/paramtag 2>&1 | head -c 70)"
+klog "final: mounts=$(grep -a 'tagparam\|jffs2' /proc/mounts 2>&1 | head -c 160 | tr '\n' ';')"
+klog "final: seen-copy=$(ls -la /tmp/paramtag.seen 2>&1 | head -c 70)"
+[ -f /tmp/paramtag.seen ] && klog "final: paramtag-head=$(head -c 120 /tmp/paramtag.seen 2>&1 | tr '\n' ' ')"
 
 # ---------- liveness loop: PID1 NEVER exits ----------
 LINKED=""
