@@ -114,56 +114,50 @@ else
 	klog "kallsyms NOT readable"
 fi
 klog "ko size=$(ls -l /kmodule/patch.ko 2>&1 | head -c 60)"
-# v35: vendor rcS order (S43BSPDriver then S99modules), multi-pass retry
-# v33 THE FIX: kmod refuses to load unless /lib/modules/$(uname -r) exists
+# v53: STRICT vendor S99modules order. v52 loaded ALL kos (incl switch)
+# BEFORE "ifconfig sw up", which re-init'd the PHY and killed the 100M link
+# that U-Boot had negotiated. Vendor does: netdriver -> ifconfig sw up -> switch.
 RUNV=$(uname -r 2>/dev/null)
 mount -t tmpfs tmpfs /lib/modules 2>/dev/null
 mkdir -p /lib/modules/$RUNV 2>/dev/null
-klog "moddir rc=$? uname=$RUNV ls=$(ls /lib/modules/ 2>&1 | tr '\n' ',')"
+klog "moddir rc=$? uname=$RUNV"
 OKLIST=""
-for pass in 1 2 3; do
-	for m in patch shellproc bspdriver tagparam_mod tun plat_128s zx_ponreg peripheral tm_128s netdriver switch; do
-		f=/kmodule/$m.ko
-		[ -e "$f" ] || continue
-		case " $OKLIST " in
-			*" $m "*) continue ;;   # already loaded OK
-		esac
-		ERR=$(insmod "$f" 2>&1)
-		if [ $? = 0 ]; then
-			OKLIST="$OKLIST $m"
-			klog "INSMOD OK  $m.ko (pass$pass)"
-		else
-			klog "INSMOD FAIL $m.ko (pass$pass) err=[$ERR]"
-		fi
-	done
-done
-klog "loaded=[$OKLIST]"
-
-# vendor S99modules: bring up PON + switch netdevs before/after netdriver
-klog "ifconfig pon: $(ifconfig pon up 2>&1 | head -c 60)"
-klog "ifconfig sw:  $(ifconfig sw up 2>&1 | head -c 60)"
-
-# also try any other .ko in /kmodule (non-standard extras)
-for f in /kmodule/*.ko; do
-	[ -e "$f" ] || continue
-	m=${f##*/}; m=${m%.ko}
-	case " $OKLIST " in *" $m "*) continue ;; esac
+insmod_ko() {
+	m=$1
+	f=/kmodule/$m.ko
+	[ -e "$f" ] || return 1
+	case " $OKLIST " in *" $m "*) return 0 ;; esac
 	ERR=$(insmod "$f" 2>&1)
 	if [ $? = 0 ]; then
-		OKLIST="$OKLIST $m"; klog "INSMOD OK  $m.ko (extra)"
+		OKLIST="$OKLIST $m"; klog "INSMOD OK  $m.ko"; return 0
 	else
-		klog "INSMOD FAIL $m.ko (extra) err=[$ERR]"
+		klog "INSMOD FAIL $m.ko err=[$ERR]"; return 1
 	fi
+}
+# --- base dependency modules (multi-pass, like vendor but tolerant) ---
+for pass in 1 2 3; do
+	for m in patch shellproc bspdriver tagparam_mod tun plat_128s zx_ponreg peripheral tm_128s; do
+		insmod_ko "$m"
+	done
 done
-
-klog "after-insmod net=$(ls /sys/class/net 2>/dev/null | tr '\n' ',')"
-
-# v40: vendor S99modules insmod->rmmmod PHY-init pair (we skipped it in v46-v50;
-# its insmod triggers hardware init that may be required for switch PHY link)
+# --- vendor: ZX279511 / GN25L95 probe pair (insmod then rmmod) ---
 ERR=$(insmod /kmodule/ZX279511.ko 2>&1) && rmmod ZX279511 2>/dev/null
 klog "ZX279511 probe rc=$? err=[$ERR]"
 ERR=$(insmod /kmodule/GN25L95.ko 2>&1) && rmmod GN25L95 2>/dev/null
 klog "GN25L95 probe rc=$? err=[$ERR]"
+# --- vendor strict sequence: pon up -> netdriver -> sw up -> switch ---
+klog "ifconfig pon: $(ifconfig pon up 2>&1 | head -c 60)"
+insmod_ko netdriver
+klog "ifconfig sw (BEFORE switch): $(ifconfig sw up 2>&1 | head -c 60)"
+insmod_ko switch
+klog "after vendor-seq net=$(ls /sys/class/net 2>/dev/null | tr '\n' ',')"
+# --- any leftover extras ---
+for f in /kmodule/*.ko; do
+	[ -e "$f" ] || continue
+	m=${f##*/}; m=${m%.ko}
+	insmod_ko "$m"
+done
+klog "loaded=[$OKLIST]"
 
 # ---------- bring up whatever appeared ----------
 # v39 IP POLICY CHANGE: only sw (the LAN switch netdev the PC is wired to)
