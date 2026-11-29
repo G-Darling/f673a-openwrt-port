@@ -241,6 +241,25 @@ klog "net-sw: carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null) oper=$(cat /s
 klog "dev-rx: $(grep -E 'sw|idm0' /proc/net/dev 2>&1 | tr -s ' ' | tr '\n' ';')"
 klog "arp-table: $(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 150 | tr '\n' ';')"
 
+# v55 DECISIVE: switch-silicon diagnosis via vendor switchtst (glibc).
+# Linux sw netdev: rx=0 AND our tx never reaches the PC, yet U-Boot works
+# on the very same wire. Something between the MAC/DMA and the switch ports
+# is dead. switchtst ioctl's /dev/switch_dev directly and can tell us:
+#   -showport  -> per-port link/enable state inside the switch chip
+#   -listmac   -> silicon MAC table: is the PC's MAC even LEARNED?
+#   -showpmac  -> CPU-port MAC table
+VB=/vendorbin
+VBIN="$VB/ld-2.26.so --library-path $VB $VB/switchtst"
+klog "sw-dev: $(ls -l /dev/switch_dev 2>&1 | head -c 60)"
+chmod +x "$VB/ld-2.26.so" "$VB/switchtst" 2>/dev/null
+klog "sw-port: $($VBIN -showport </dev/null 2>&1 | head -c 220 | tr '\n' ';')"
+klog "sw-mac1: $($VBIN -listmac </dev/null 2>&1 | head -c 220 | tr '\n' ';')"
+klog "sw-pmac1: $($VBIN -showpmac </dev/null 2>&1 | head -c 180 | tr '\n' ';')"
+# force ARP traffic on sw, then re-read the silicon MAC table
+ping -c 4 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
+sleep 2
+klog "sw-mac2: $($VBIN -listmac </dev/null 2>&1 | head -c 220 | tr '\n' ';')"
+
 # ---------- liveness loop: PID1 NEVER exits ----------
 LINKED=""
 i=0
