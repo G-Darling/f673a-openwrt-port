@@ -266,18 +266,12 @@ klog "net-sw: carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null) oper=$(cat /s
 klog "dev-rx: $(grep -E 'sw|idm0' /proc/net/dev 2>&1 | tr -s ' ' | tr '\n' ';')"
 klog "arp-table: $(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 150 | tr '\n' ';')"
 
-# v55 DECISIVE: switch-silicon diagnosis via vendor switchtst (glibc).
-# Linux sw netdev: rx=0 AND our tx never reaches the PC, yet U-Boot works
-# on the very same wire. Something between the MAC/DMA and the switch ports
-# is dead. switchtst ioctl's /dev/switch_dev directly and can tell us:
-#   -showport  -> per-port link/enable state inside the switch chip
-#   -listmac   -> silicon MAC table: is the PC's MAC even LEARNED?
-#   -showpmac  -> CPU-port MAC table
-# v56 fixes vs v55:
-#  1) rootfs is READ-ONLY -> chmod on /vendorbin silently failed, ld-2.26.so
-#     got "Permission denied". Copy to writable /tmp first.
-#  2) switch.ko registers via __register_chrdev (old API) -> devtmpfs does
-#     NOT auto-create /dev/switch_dev; mknod it from /proc/devices.
+# v55/v61: switch-silicon diagnosis + ACTIVE CONFIG via vendor switchtst (glibc).
+# v60 verdict: tagparam mount FIXED (TRC=0), carrier=1, ARP tx out but rx=0 ->
+# MAC/PHY fine, the SWITCH SILICON L2 FORWARDING is not configured (vendor's
+# pc daemon normally does port-enable/PVID/VLAN via /dev/switch_dev ioctl).
+# v61: capture FULL switchtst outputs to /tmp (ring eats inline klog), then
+# enable all ports + PVID 1 like pc does, then re-test rx/ARP/MAC-table.
 VB=/tmp/vendorbin
 rm -rf "$VB"; mkdir -p "$VB"
 cp /vendorbin/* "$VB/" 2>/dev/null
@@ -289,14 +283,35 @@ if [ -n "$SWMAJOR" ]; then
 else
 	klog "sw-dev: switch_dev NOT in /proc/devices ($(grep -c . /proc/devices) entries)"
 fi
-VBIN="$VB/ld-2.26.so --library-path $VB $VB/switchtst"
-klog "sw-port: $($VBIN -showport </dev/null 2>&1 | head -c 220 | tr '\n' ';')"
-klog "sw-mac1: $($VBIN -listmac </dev/null 2>&1 | head -c 220 | tr '\n' ';')"
-klog "sw-pmac1: $($VBIN -showpmac </dev/null 2>&1 | head -c 180 | tr '\n' ';')"
-# force ARP traffic on sw, then re-read the silicon MAC table
+SW() { "$VB/ld-2.26.so" --library-path "$VB" "$VB/switchtst" "$@" </dev/null 2>&1; }
+# v61: switchtst showport loops eth_portnum from /proc/capability/ethernetmac
+klog "cap: ls=$(ls /proc/capability 2>&1 | tr '\n' ',')"
+klog "cap-ethmac: $(cat /proc/capability/ethernetmac 2>/dev/null | head -c 200 | tr '\n' ';')"
+SW -showport > /tmp/sw_port.txt 2>&1
+SW -gplinkstatus > /tmp/sw_link.txt 2>&1
+SW -dgportstatus > /tmp/sw_dg.txt 2>&1
+SW -listmac > /tmp/sw_mac.txt 2>&1
+SW -showcpumac > /tmp/sw_cpu.txt 2>&1
+klog "sw-port: $(head -c 260 /tmp/sw_port.txt | tr '\n' ';')"
+klog "sw-link: $(head -c 260 /tmp/sw_link.txt | tr '\n' ';')"
+klog "sw-dg: $(head -c 220 /tmp/sw_dg.txt | tr '\n' ';')"
+klog "sw-mac: $(head -c 200 /tmp/sw_mac.txt | tr '\n' ';')"
+klog "sw-cpu: $(head -c 160 /tmp/sw_cpu.txt | tr '\n' ';')"
+# v61 ACTIVE CONFIG: enable every switch port + PVID 1 (minimal pc equivalent)
+for p in 0 1 2 3 4 5 6 7; do
+	SW -spen "$p" 1 >/dev/null 2>&1
+	SW -spvid "$p" 1 0 >/dev/null 2>&1
+done
+for p in 0 1 2 3; do
+	klog "sw-pen$p: $(SW -gpen "$p" | head -c 70 | tr '\n' ';') vid=$(SW -gpvid "$p" | head -c 70 | tr '\n' ';')"
+done
+# force ARP traffic, then re-read the silicon MAC table + rx counters
 ping -c 4 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
 sleep 2
-klog "sw-mac2: $($VBIN -listmac </dev/null 2>&1 | head -c 220 | tr '\n' ';')"
+SW -listmac > /tmp/sw_mac2.txt 2>&1
+klog "sw-mac2: $(head -c 240 /tmp/sw_mac2.txt | tr '\n' ';')"
+klog "net-sw2: carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null) $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}')"
+klog "arp2: $(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 130 | tr '\n' ';')"
 
 # v60 log-tail diagnostics: these run LAST so the ring buffer cannot eat them.
 klog "final: TRC=$TRC TDIR=$TDIR_OK mtd3dev=$(ls -la /dev/mtdblock3 2>&1 | head -c 60)"
@@ -306,6 +321,8 @@ klog "final: paramtag-file=$(ls -la /tagparam/paramtag 2>&1 | head -c 70)"
 klog "final: mounts=$(grep -a 'tagparam\|jffs2' /proc/mounts 2>&1 | head -c 160 | tr '\n' ';')"
 klog "final: seen-copy=$(ls -la /tmp/paramtag.seen 2>&1 | head -c 70)"
 [ -f /tmp/paramtag.seen ] && klog "final: paramtag-head=$(head -c 120 /tmp/paramtag.seen 2>&1 | tr '\n' ' ')"
+[ -f /tmp/paramtag.seen ] && klog "final: paramtag-od=$(od -A x -t x1 /tmp/paramtag.seen 2>/dev/null | head -c 220 | tr '\n' ';')"
+klog "final: ksyms=$(grep -E ' lan_up$| lan_up_port$| g_pon_work_mode$' /proc/kallsyms 2>/dev/null | head -c 140 | tr '\n' ';')"
 
 # ---------- liveness loop: PID1 NEVER exits ----------
 LINKED=""
