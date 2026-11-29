@@ -42,6 +42,22 @@ mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /tmp 2>/dev/null
 mount -t tmpfs tmpfs /var/run 2>/dev/null
 
+# v59 ROOT CAUSE: vendor S00tagparam mounts mtdblock3 -> /tagparam. Without it,
+# tagparam_mod PSI_GET_STR fails (iRet=-2), lan_up falls back to 0, all 4 MACs
+# stay link down -> sw rx=0. Mount it BEFORE tagparam_mod is insmod'ed.
+mkdir -p /tagparam /userconfig 2>/dev/null
+if [ -e /dev/mtdblock3 ]; then
+	mount -t jffs2 /dev/mtdblock3 /tagparam 2>/dev/null
+	klog "tagparam: mount mtdblock3 rc=$? files=$(ls /tagparam 2>/dev/null | head -c 100 | tr '\n' ',')"
+else
+	klog "tagparam: /dev/mtdblock3 MISSING (mknod fallback)"
+	# devtmpfs may not create it; find tagparam partition number from /proc/mtd
+	TM3=$(awk '/tagparam/{n=$1; sub(":","",n); sub("mtd","",n); print n}' /proc/mtd 2>/dev/null | head -1)
+	[ -n "$TM3" ] && mknod /dev/mtdblock3 b 31 $((TM3*16)) 2>/dev/null
+	mount -t jffs2 /dev/mtdblock3 /tagparam 2>/dev/null
+	klog "tagparam: fallback mtd=$TM3 mount rc=$? files=$(ls /tagparam 2>/dev/null | head -c 100 | tr '\n' ',')"
+fi
+
 # ---------- watchdog: per-feed single writes ----------
 WDNODE=no
 [ -e /dev/watchdog ] || mknod /dev/watchdog c 10 130 2>/dev/null
