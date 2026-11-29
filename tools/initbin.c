@@ -295,8 +295,11 @@ void _start(void) {
      * v8 DIAG MODE: after REBOOT_SECONDS PID1 issues reboot(2) itself
      * (warm reset, DRAM preserved) so the __log_buf with the full
      * [V19] trace can be mined from U-Boot. Board then cycles:
-     * Linux ~60s + boot ~35s. Interrupt autoboot to mine. */
-#define REBOOT_SECONDS 240
+     * Linux ~60s + boot ~35s. Interrupt autoboot to mine.
+     * v62: DISABLED (1 day). Warm reboot breaks the next boot on this
+     * board (post-reboot boots die silently) and once the LAN datapath
+     * works SSH replaces logbuf mining. Set high, never hit. */
+#define REBOOT_SECONDS 86400
     for (i = 1; ; i++) {
         int st = 0;
         sys_nanosleep(3, 0);
