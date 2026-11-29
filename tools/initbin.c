@@ -83,6 +83,7 @@ static inline long sc5(long n, long a, long b, long c, long d, long e) {
 
 static long sys_write(int fd, const char *buf, long n) { return sc3(4, fd, (long)buf, n); }
 static long sys_open(const char *p, long fl) { return sc3(SYS_OPEN, (long)p, fl, 0); }
+static long sys_close(long fd) { return sc1(SYS_CLOSE, fd); }
 static long sys_mount(const char *src, const char *tgt, const char *fs, ulong fl, const void *d) {
     return sc5(SYS_MOUNT, (long)src, (long)tgt, (long)fs, (long)fl, (long)d);
 }
@@ -130,6 +131,8 @@ static void klog_hexword(long v) {
 /* ---- watchdog: never give up ---- */
 static int wdt_fd = -1;
 static int wdt_ok_path = 0;
+/* v63: set once /init reports LAN rx progress via /tmp/netok */
+static int netok_seen = 0;
 static int feed_watchdog(void) {
     char c = 'F';
     char msg[8] = "feeddog";
@@ -294,17 +297,25 @@ void _start(void) {
     /* 7. PID1 never exits: feed wdt, reap children, respawn /init.
      * v8 DIAG MODE: after REBOOT_SECONDS PID1 issues reboot(2) itself
      * (warm reset, DRAM preserved) so the __log_buf with the full
-     * [V19] trace can be mined from U-Boot. Board then cycles:
-     * Linux ~60s + boot ~35s. Interrupt autoboot to mine.
-     * v62: DISABLED (1 day). Warm reboot breaks the next boot on this
-     * board (post-reboot boots die silently) and once the LAN datapath
-     * works SSH replaces logbuf mining. Set high, never hit. */
-#define REBOOT_SECONDS 86400
+     * [V19] trace can be mined from U-Boot.
+     * v63 RESIDENCY FLAG: /init touches /tmp/netok the moment sw rx
+     * packets advance (LAN datapath alive). Poll it every tick:
+     *   seen  -> residency granted, NEVER diag-reboot (SSH replaces mining)
+     *   never -> after REBOOT_SECONDS warm-reboot so logbuf stays minable */
+#define REBOOT_SECONDS 300
     for (i = 1; ; i++) {
         int st = 0;
         sys_nanosleep(3, 0);
-        if ((i - 1) * 3 >= REBOOT_SECONDS) {
-            klog("[INITBIN] diag: issuing warm reboot now");
+        if (!netok_seen) {
+            long f = sys_open("/tmp/netok", 0);
+            if (f >= 0) {
+                sys_close(f);
+                netok_seen = 1;
+                klog("[INITBIN] /tmp/netok SEEN - residency granted, diag reboot OFF");
+            }
+        }
+        if (!netok_seen && (i - 1) * 3 >= REBOOT_SECONDS) {
+            klog("[INITBIN] diag: no netok after grace - issuing warm reboot now");
             sc3(SYS_REBOOT, (long)0xfee1dead, (long)672274793, (long)0x1234567);
             /* reboot must not return; if it did, keep logging */
             klog("[INITBIN] diag: reboot syscall returned (!) - looping");
