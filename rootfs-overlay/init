@@ -255,7 +255,7 @@ klog "arp-table: $(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 150 | tr '\n' '
 #     NOT auto-create /dev/switch_dev; mknod it from /proc/devices.
 VB=/tmp/vendorbin
 rm -rf "$VB"; mkdir -p "$VB"
-cp /vendorbin/ld-2.26.so /vendorbin/libc-2.26.so /vendorbin/libm-2.26.so /vendorbin/switchtst "$VB/" 2>/dev/null
+cp /vendorbin/* "$VB/" 2>/dev/null
 chmod +x "$VB"/ld-2.26.so "$VB"/switchtst 2>/dev/null
 SWMAJOR=$(awk '/switch_dev/{print $1}' /proc/devices 2>/dev/null | head -1)
 if [ -n "$SWMAJOR" ]; then
