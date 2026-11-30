@@ -361,6 +361,37 @@ klog "pc out: $(head -c 200 /tmp/pc.out 2>/dev/null | tr '\n' ';')"
 klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
 klog "pc-arp: $(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 130 | tr '\n' ';')"
+
+# v66 BYPASS pc (its cspd child is missing from initramfs, so ETHx(2) netdev
+# and the sw MAC were never set -> netdriver drops every unicast uplink packet
+# with "ETHx(2) is not created", CPU MAC table all zero). Do the two things pc
+# would have done, directly via switchtst + ip, no user daemon needed:
+#   1) give sw a REAL unicast MAC (from paramtag if present, else ZTE OUI)
+#   2) register that MAC in the switch CPU-MAC table so unicast ARP replies
+#      from the PC are forwarded to the CPU/sw port instead of dropped.
+# v65 evidence: PC MAC 00:e0:4c:36:08:77 was LEARNED (rx works downlink),
+# but board->PC ARP reply dies -> need CPU MAC + valid sw MAC on uplink.
+SW_MAC=$(cat /sys/class/net/sw/address 2>/dev/null | tr 'A-F' 'a-f')
+case "$SW_MAC" in
+	00:00:00:00:00:00|"" ) SW_MAC=00:29:47:00:00:32 ;;
+esac
+ip link set sw address "$SW_MAC" 2>/dev/null
+klog "v66: sw-mac was=$SW_MAC now=$(cat /sys/class/net/sw/address 2>/dev/null)"
+SW -addcpumac "$SW_MAC" > /tmp/v66_cpu.txt 2>&1
+klog "v66: addcpumac rc=$? $(head -c 140 /tmp/v66_cpu.txt | tr '\n' ';')"
+SW -showcpumac > /tmp/v66_showcpu.txt 2>&1
+klog "v66: showcpumac=$(head -c 220 /tmp/v66_showcpu.txt | tr '\n' ';')"
+# also pin the PC MAC into the switch L2 table on the port that learned it
+SW -addmac 00:e0:4c:36:08:77 0 1 14 > /tmp/v66_addmac.txt 2>&1
+klog "v66: addmac=$(head -c 120 /tmp/v66_addmac.txt | tr '\n' ';')"
+# static ARP both ways so neither side needs dynamic resolution
+ip neigh replace 192.168.1.254 lladdr 00:e0:4c:36:08:77 dev sw nud permanent 2>/dev/null
+arp -s 192.168.1.254 00:e0:4c:36:08:77 2>/dev/null
+klog "v66: neigh=$(ip neigh show 192.168.1.254 2>&1 | head -c 110)"
+ping -c 4 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
+sleep 2
+klog "v66: net-sw=$(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s", $1,$2,$9,$10}')"
+klog "v66: arp=$(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 130 | tr '\n' ';')"
 ping -c 3 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
 # v64 netok: ONLY a dynamically-completed ARP entry counts. /proc/net/arp
 # flags: 0x2 = complete+dynamic, 0x6 = complete+permanent (static, useless -
