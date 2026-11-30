@@ -420,6 +420,14 @@ if [ -n "$IPT" ]; then
 else
 	klog "v69: iptables NOT FOUND in PATH"
 fi
+# v70: fw3 fallback (OpenWrt stock firewall tool, iptables may be absent)
+FW3=$(command -v fw3 || ls /sbin/fw3 /usr/sbin/fw3 2>/dev/null | head -1)
+if [ -n "$FW3" ]; then
+	"$FW3" flush >/dev/null 2>&1
+	klog "v70: fw3 flush rc=$? via $FW3"
+else
+	klog "v70: fw3 NOT FOUND either"
+fi
 # respawn dropbear (host key was regenerated early in init)
 pkill dropbear 2>/dev/null
 sleep 1
