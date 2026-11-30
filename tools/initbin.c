@@ -131,8 +131,6 @@ static void klog_hexword(long v) {
 /* ---- watchdog: never give up ---- */
 static int wdt_fd = -1;
 static int wdt_ok_path = 0;
-/* v63: set once /init reports LAN rx progress via /tmp/netok */
-static int netok_seen = 0;
 static int feed_watchdog(void) {
     char c = 'F';
     char msg[8] = "feeddog";
@@ -295,27 +293,18 @@ void _start(void) {
     spawn_init();
 
     /* 7. PID1 never exits: feed wdt, reap children, respawn /init.
-     * v8 DIAG MODE: after REBOOT_SECONDS PID1 issues reboot(2) itself
-     * (warm reset, DRAM preserved) so the __log_buf with the full
-     * [V19] trace can be mined from U-Boot.
-     * v63 RESIDENCY FLAG: /init touches /tmp/netok the moment sw rx
-     * packets advance (LAN datapath alive). Poll it every tick:
-     *   seen  -> residency granted, NEVER diag-reboot (SSH replaces mining)
-     *   never -> after REBOOT_SECONDS warm-reboot so logbuf stays minable */
-#define REBOOT_SECONDS 300
+     * v65 RESTORED v61 mining logic: after REBOOT_SECONDS PID1 issues
+     * reboot(2) itself (warm reset, DRAM preserved) so __log_buf with
+     * the full [V40] trace can be mined from U-Boot. The v63/v64
+     * netok-poll variant correlates with "Attempted to kill init"
+     * panic in the mined logbuf (PID1 died) - reverted to the
+     * v60/v61-proven unconditional path while we debug pc. */
+#define REBOOT_SECONDS 240
     for (i = 1; ; i++) {
         int st = 0;
         sys_nanosleep(3, 0);
-        if (!netok_seen) {
-            long f = sys_open("/tmp/netok", 0);
-            if (f >= 0) {
-                sys_close(f);
-                netok_seen = 1;
-                klog("[INITBIN] /tmp/netok SEEN - residency granted, diag reboot OFF");
-            }
-        }
-        if (!netok_seen && (i - 1) * 3 >= REBOOT_SECONDS) {
-            klog("[INITBIN] diag: no netok after grace - issuing warm reboot now");
+        if ((i - 1) * 3 >= REBOOT_SECONDS) {
+            klog("[INITBIN] diag: issuing warm reboot now");
             sc3(SYS_REBOOT, (long)0xfee1dead, (long)672274793, (long)0x1234567);
             /* reboot must not return; if it did, keep logging */
             klog("[INITBIN] diag: reboot syscall returned (!) - looping");
