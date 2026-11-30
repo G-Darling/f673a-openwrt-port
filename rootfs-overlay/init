@@ -406,6 +406,34 @@ ping -c 4 -W 1 -I br0 192.168.2.254 >/dev/null 2>&1
 sleep 1
 klog "v68: br0-arp=$(grep 192.168.2.254 /proc/net/arp 2>/dev/null | awk '{print $1,$3,$4}' | tr '\n' ' ')"
 klog "v68: br0-rx=$(grep 'br0:' /proc/net/dev 2>/dev/null | sed 's/.*br0://' | awk '{printf "rxP=%s txP=%s",$2,$10}')"
+
+# v69 FINAL MILE: br0 path proven (PC ARP completed, ping 2.1 stable 0% loss),
+# but TCP was firewalled (ports 23/2323/80 all timeout) and :22 sent RST
+# (dropbear dead by now). cspd ships libfirewallcfapi = it installs firewall
+# rules. Flush them and respawn the listeners NOW that br0 is addressable:
+IPT=$(command -v iptables || ls /usr/sbin/iptables /sbin/iptables 2>/dev/null | head -1)
+if [ -n "$IPT" ]; then
+	"$IPT" -P INPUT ACCEPT 2>/dev/null
+	"$IPT" -F 2>/dev/null
+	"$IPT" -P FORWARD ACCEPT 2>/dev/null
+	klog "v69: iptables flushed via $IPT rc=$?"
+else
+	klog "v69: iptables NOT FOUND in PATH"
+fi
+# respawn dropbear (host key was regenerated early in init)
+pkill dropbear 2>/dev/null
+sleep 1
+/usr/sbin/dropbear -F -E -p 22 >>/dev/kmsg 2>&1 &
+sleep 3
+klog "v69: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 80)"
+klog "v69: listen22=$(grep ':0016' /proc/net/tcp 2>/dev/null | head -c 120 | tr '\n' ';')"
+# netshell backup shell on :23
+pkill -f netshell 2>/dev/null
+/usr/sbin/netshell >>/dev/kmsg 2>&1 &
+sleep 1
+klog "v69: netshell-ps=$(ps 2>&1 | grep -v grep | grep -w netshell | head -c 60)"
+ping -c 3 -W 1 -I br0 192.168.2.254 >/dev/null 2>&1
+klog "v69: done - PC should now reach 192.168.2.1:22"
 # did pc bring the datapath up?
 klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
