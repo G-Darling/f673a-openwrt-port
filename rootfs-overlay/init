@@ -352,11 +352,25 @@ if [ -n "$ETHMAJ" ]; then
 else
 	klog "ethdriver NOT in /proc/devices"
 fi
+# v67: pc fork/execs bare "cspd" (needs it on PATH) with glibc dynamic
+# linker /lib/ld-linux.so.3. v65 died at "cspd start failed errno=2" because
+# cspd + its glibc deps were absent. Ship the whole vendor glibc set in
+# /tmp/vendorbin and expose it to any glibc child pc spawns:
+chmod +x "$VB"/cspd "$VB"/ld-2.26.so 2>/dev/null
+export PATH="$VB:$PATH"
+export LD_LIBRARY_PATH="$VB"
+# glibc ELF interpreter path (rootfs is musl, so this symlink is missing):
+[ -e /lib/ld-linux.so.3 ] || ln -s "$VB/ld-2.26.so" /lib/ld-linux.so.3 2>/dev/null
+klog "v67: cspd=$(ls -l "$VB/cspd" 2>&1 | head -c 60) interp=$(ls -l /lib/ld-linux.so.3 2>&1 | head -c 60)"
 "$VB/ld-2.26.so" --library-path "$VB" "$VB/pc" >/tmp/pc.out 2>&1 &
 klog "pc launched"
-sleep 10
+sleep 12
 klog "pc ps: $(ps 2>&1 | grep -v grep | grep -w pc | head -c 100 | tr '\n' ';')"
-klog "pc out: $(head -c 200 /tmp/pc.out 2>/dev/null | tr '\n' ';')"
+klog "v67: cspd-ps=$(ps 2>&1 | grep -v grep | grep -w cspd | head -c 100 | tr '\n' ';')"
+klog "pc out: $(head -c 300 /tmp/pc.out 2>/dev/null | tr '\n' ';')"
+# v67: probe whether netdriver created the ETHx netdev cspd is supposed to bring up
+klog "v67: netdevs=$(ls /sys/class/net 2>/dev/null | tr '\n' ',' | head -c 160)"
+klog "v67: ethx=$(for d in /sys/class/net/ETHx* /sys/class/net/ethx*; do [ -e "$d" ] && echo "${d##*/}"; done 2>/dev/null | tr '\n' ',' | head -c 100)"
 # did pc bring the datapath up?
 klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
