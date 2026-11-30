@@ -30,6 +30,10 @@ export PATH
 klog() {
 	printf '[V40] %s\n' "$1" > /dev/kmsg 2>/dev/null
 	printf '[V40] %s\n' "$1" > /tmp/v23.log 2>/dev/null
+	# v68: mirror EVERY klog to the serial lines so we can read live state
+	# without mining logbuf; if UART TX is alive this shows up immediately.
+	printf '[V40] %s\n' "$1" > /dev/console 2>/dev/null
+	[ -c /dev/ttyS0 ] && printf '[V40] %s\n' "$1" > /dev/ttyS0 2>/dev/null
 	sleep 1
 }
 
@@ -255,6 +259,21 @@ klog "uart shell attempted on console"
 [ -c /dev/ttyS0 ] && setsid sh -i </dev/ttyS0 >/dev/ttyS0 2>&1 &
 klog "uart shell attempted on ttyS0"
 
+# v68 SERIAL HEARTBEAT: prove UART TX alive/no-arg needed. Prints every 15s
+# to both serial lines; if nothing appears on COM7 the TX path is dead and
+# the whole serial-channel plan is off the table.
+(
+	i=0
+	while :; do
+		M="[V68-HB] t=$((i*15))s rxP=$(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{print $2}') arp=$(grep 192.168.1.254 /proc/net/arp 2>/dev/null | awk '{print $3}' | head -1)"
+		printf '%s\n' "$M" > /dev/console 2>/dev/null
+		[ -c /dev/ttyS0 ] && printf '%s\n' "$M" > /dev/ttyS0 2>/dev/null
+		i=$((i + 1))
+		sleep 15
+	done
+) &
+klog "v68 heartbeat daemon started"
+
 # v40: dropbear keepalive daemon - it died once after ~1 day of uptime
 (
 	while :; do
@@ -371,6 +390,22 @@ klog "pc out: $(head -c 300 /tmp/pc.out 2>/dev/null | tr '\n' ';')"
 # v67: probe whether netdriver created the ETHx netdev cspd is supposed to bring up
 klog "v67: netdevs=$(ls /sys/class/net 2>/dev/null | tr '\n' ',' | head -c 160)"
 klog "v67: ethx=$(for d in /sys/class/net/ETHx* /sys/class/net/ethx*; do [ -e "$d" ] && echo "${d##*/}"; done 2>/dev/null | tr '\n' ',' | head -c 100)"
+
+# v68 TOPOLOGY TEST: cspd built br0+eth0-3 (logbuf proof), but the IP lives on
+# sw. If the PC's physical jack is one of the eth ports inside br0, then the
+# sw route never sees its ARP. Give br0 its own subnet so PC can probe BOTH
+# paths in one boot: 192.168.1.1 (sw) vs 192.168.2.1 (br0).
+klog "v68: br0-pre=$(ip addr show br0 2>&1 | grep inet | head -c 80 | tr '\n' ';')"
+ip link set br0 up 2>/dev/null
+ifconfig br0 192.168.2.1 netmask 255.255.255.0 2>/dev/null &&
+	klog "v68: IP 192.168.2.1 on br0 OK" || klog "v68: IP on br0 FAILED rc=$?"
+klog "v68: br0-mac=$(cat /sys/class/net/br0/address 2>/dev/null)"
+klog "v68: br0-members=$(ls /sys/class/net/br0/brif 2>/dev/null | tr '\n' ',')"
+klog "v68: routes=$(ip route 2>&1 | head -c 220 | tr '\n' ';')"
+ping -c 4 -W 1 -I br0 192.168.2.254 >/dev/null 2>&1
+sleep 1
+klog "v68: br0-arp=$(grep 192.168.2.254 /proc/net/arp 2>/dev/null | awk '{print $1,$3,$4}' | tr '\n' ' ')"
+klog "v68: br0-rx=$(grep 'br0:' /proc/net/dev 2>/dev/null | sed 's/.*br0://' | awk '{printf "rxP=%s txP=%s",$2,$10}')"
 # did pc bring the datapath up?
 klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
