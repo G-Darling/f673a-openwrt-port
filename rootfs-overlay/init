@@ -442,6 +442,22 @@ sleep 1
 klog "v69: netshell-ps=$(ps 2>&1 | grep -v grep | grep -w netshell | head -c 60)"
 ping -c 3 -W 1 -I br0 192.168.2.254 >/dev/null 2>&1
 klog "v69: done - PC should now reach 192.168.2.1:22"
+# v71: cspd RE-ADDS firewall rules after our flush (RST came back despite
+# rc=0 flush). Kill pc+cspd AFTER the netdevs are built (they persist in
+# kernel), respawn dropbear with a backup port, and arm a flush loop:
+pkill cspd 2>/dev/null
+pkill pc 2>/dev/null
+sleep 2
+klog "v71: post-kill ps=$(ps 2>&1 | grep -vE 'grep' | grep -wcE 'cspd|pc') cspd/pc left"
+pkill dropbear 2>/dev/null
+sleep 1
+/usr/sbin/dropbear -F -E -p 22 >>/dev/kmsg 2>&1 &
+sleep 1
+/usr/sbin/dropbear -F -E -p 2222 >>/dev/kmsg 2>&1 &
+sleep 2
+klog "v71: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 100 | tr '\n' ';')"
+(while true; do /sbin/fw3 flush >/dev/null 2>&1; sleep 15; done) &
+klog "v71: fw3 flush loop armed; system stays up (reboot disabled)"
 # did pc bring the datapath up?
 klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
