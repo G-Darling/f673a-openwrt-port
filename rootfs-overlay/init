@@ -322,11 +322,10 @@ for p in 0 1 2 3; do
 	klog "sw-pen$p: $(SW -gpen "$p" | head -c 70 | tr '\n' ';') vid=$(SW -gpvid "$p" | head -c 70 | tr '\n' ';')"
 done
 # force ARP traffic, then re-read the silicon MAC table + rx counters
-# v62: static ARP for the PC (USB NIC) so board->PC works even if the switch
-# never learns the PC MAC dynamically.
-ip neigh replace 192.168.1.254 lladdr 00:e0:4c:36:08:77 dev sw nud permanent 2>/dev/null ||
-	arp -s 192.168.1.254 00:e0:4c:36:08:77 2>/dev/null
-klog "neigh: $(ip neigh show 192.168.1.254 2>&1 | head -c 90)"
+# v64: REMOVED static ARP (ip neigh permanent) - it made /proc/net/arp show
+# flags 0x6 forever, which the v63 netok check misread as "ARP complete" ->
+# residency granted while the datapath was still dead -> board never
+# warm-rebooted -> logbuf unminable (v63 silent-stuck, same trap as v62).
 ping -c 4 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
 sleep 2
 SW -listmac > /tmp/sw_mac2.txt 2>&1
@@ -363,10 +362,14 @@ klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{p
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
 klog "pc-arp: $(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 130 | tr '\n' ';')"
 ping -c 3 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
+# v64 netok: ONLY a dynamically-completed ARP entry counts. /proc/net/arp
+# flags: 0x2 = complete+dynamic, 0x6 = complete+permanent (static, useless -
+# v63's bug: permanent entries always looked "complete"). Exact match 0x2.
 ARPFL=$(grep 192.168.1.254 /proc/net/arp 2>/dev/null | awk '{print $3}' | head -1)
-if [ -n "$ARPFL" ] && [ "$ARPFL" != "incomplete" ]; then
+klog "netok-check: arpflags=[$ARPFL]"
+if [ "$ARPFL" = "0x2" ]; then
 	: > /tmp/netok
-	klog "netok: ARP complete ($ARPFL) - residency flag written"
+	klog "netok: dynamic ARP complete (0x2) - residency flag written"
 fi
 
 # v60 log-tail diagnostics: these run LAST so the ring buffer cannot eat them.
@@ -401,11 +404,12 @@ while :; do
 		klog "rx-mon: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s", $1,$2,$9,$10}') arp=$(grep 192.168.1.254 /proc/net/arp 2>/dev/null | awk '{print $4}')"
 	fi
 	# v63: grant residency the moment the datapath actually completes ARP
+	# v64: exact 0x2 only - dynamic completion, not permanent static entries
 	if [ ! -e /tmp/netok ]; then
 		AF=$(grep 192.168.1.254 /proc/net/arp 2>/dev/null | awk '{print $3}' | head -1)
-		if [ -n "$AF" ] && [ "$AF" != "incomplete" ]; then
+		if [ "$AF" = "0x2" ]; then
 			: > /tmp/netok
-			klog "netok: ARP complete ($AF) in liveness loop - residency flag written"
+			klog "netok: dynamic ARP complete (0x2) in liveness loop - residency flag written"
 		fi
 	fi
 	i=$((i + 1))
