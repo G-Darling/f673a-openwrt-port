@@ -299,7 +299,10 @@ void _start(void) {
      * netok-poll variant correlates with "Attempted to kill init"
      * panic in the mined logbuf (PID1 died) - reverted to the
      * v60/v61-proven unconditional path while we debug pc. */
-#define REBOOT_SECONDS 240
+/* v71: warm reboot DISABLED (was 240). The system must stay up now that
+ * the kernel1-slot boot path works; logbuf mining no longer needs the
+ * periodic reboot and a stable uptime is required for SSH access. */
+#define REBOOT_SECONDS (24 * 3600)
     for (i = 1; ; i++) {
         int st = 0;
         sys_nanosleep(3, 0);
