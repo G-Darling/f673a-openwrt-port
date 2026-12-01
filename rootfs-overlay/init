@@ -466,6 +466,32 @@ ip addr add 192.168.1.2/24 dev br0 2>/dev/null
 klog "v72: br0 alias 192.168.1.2 rc=$?"
 ping -c 2 -W 1 -I br0 192.168.1.254 >/dev/null 2>&1
 klog "v72: done - try ssh root@192.168.1.2 (and 192.168.2.1)"
+# v73: ALL inbound TCP is DROPped even after fw3 flush + pkill cspd
+# (proved: ports 22/2222/23/80/54321/65534 all timeout while ping=100%).
+# cspd installs rules via libfirewallcfapi into kernel netfilter; killing
+# the process leaves the rules. fw3 flush only clears fw3's own chains.
+# fwflush uses libip4tc iptc_* to flush EVERY chain in filter/nat/mangle/raw
+# and set every builtin policy to ACCEPT, then commit to the kernel.
+FF=/sbin/fwflush
+if [ -x "$FF" ]; then
+	"$FF" >/dev/kmsg 2>&1
+	klog "v73: fwflush rc=$? - all tables flushed"
+	# verify no listener-level drop: dump chains via fwflush verbose if available
+else
+	klog "v73: fwflush NOT FOUND"
+fi
+# Re-respawn dropbear AFTER the flush so nothing re-adds rules on top
+pkill dropbear 2>/dev/null
+sleep 1
+/usr/sbin/dropbear -F -E -p 22 >>/dev/kmsg 2>&1 &
+sleep 2
+/usr/sbin/dropbear -F -E -p 2222 >>/dev/kmsg 2>&1 &
+sleep 2
+klog "v73: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 120 | tr '\n' ';')"
+klog "v73: listen22=$(grep ':0016' /proc/net/tcp 2>/dev/null | head -c 120 | tr '\n' ';')"
+# keep flushing periodically in case anything re-installs rules
+(while true; do "$FF" >/dev/null 2>&1; sleep 20; done) &
+klog "v73: periodic fwflush loop armed; SSH should be reachable now"
 # did pc bring the datapath up?
 klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
