@@ -37,15 +37,31 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y mtd-utils python3 python3-pip openssl gcc-arm-linux-gnueabi
+          sudo apt-get install -y mtd-utils python3 python3-pip openssl gcc-arm-linux-gnueabi zstd
 
-      - name: Build fwflush (netfilter clear tool, soft-float ARM)
+      - name: Build fwflush (musl soft-float ARM, matches target OpenWrt 25.12.6)
         run: |
           set -e
-          arm-linux-gnueabi-gcc -Os -static-libgcc fwflush.c -ldl -o rootfs-overlay/sbin/fwflush
-          arm-linux-gnueabi-strip rootfs-overlay/sbin/fwflush 2>/dev/null || true
+          # glibc-built fwflush cannot dlopen the target's MUSL libip4tc.so.2.
+          # Use the official OpenWrt SDK musl cross-compiler instead.
+          SDK=openwrt-sdk.tar.zst
+          curl -fsSL -o "$SDK" \
+            https://downloads.openwrt.org/releases/25.12.6/targets/bcm53xx/generic/openwrt-sdk-25.12.6-bcm53xx-generic_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst
+          mkdir -p sdk && tar --zstd -xf "$SDK" -C sdk --strip-components=1
+          CC=$(find sdk -type f -name 'arm-openwrt-linux*-gcc' | head -1)
+          [ -n "$CC" ] || CC=$(find sdk -type f -name '*-linux-muslgnueabi-gcc' | head -1)
+          echo "using CC=$CC"
+          [ -n "$CC" ] || { echo 'ERROR: no musl cross gcc found'; exit 1; }
+          "$CC" -Os fwflush.c -o rootfs-overlay/sbin/fwflush
+          STRIP=$(find sdk -type f -name 'arm-openwrt-linux*-strip' | head -1)
+          "$STRIP" rootfs-overlay/sbin/fwflush 2>/dev/null || true
           chmod 755 rootfs-overlay/sbin/fwflush
           file rootfs-overlay/sbin/fwflush
+          # assert MUSL interpreter (must NOT be glibc ld-linux)
+          if grep -q 'ld-linux' rootfs-overlay/sbin/fwflush; then
+            echo 'ERROR: fwflush still glibc!'; exit 1
+          fi
+          strings rootfs-overlay/sbin/fwflush | grep -E 'ld-musl|libip4tc' | head
           ls -l rootfs-overlay/sbin/fwflush
 
       - name: Download base rootfs
