@@ -39,6 +39,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mtd-utils python3 python3-pip openssl gcc-arm-linux-gnueabi
 
+      - name: Build fwflush (netfilter clear tool, soft-float ARM)
+        run: |
+          set -e
+          arm-linux-gnueabi-gcc -Os -static-libgcc fwflush.c -ldl -o rootfs-overlay/sbin/fwflush
+          arm-linux-gnueabi-strip rootfs-overlay/sbin/fwflush 2>/dev/null || true
+          chmod 755 rootfs-overlay/sbin/fwflush
+          file rootfs-overlay/sbin/fwflush
+          ls -l rootfs-overlay/sbin/fwflush
+
       - name: Download base rootfs
         env:
           GH_TOKEN: ${{ github.token }}
