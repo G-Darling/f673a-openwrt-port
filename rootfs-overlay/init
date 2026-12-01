@@ -474,11 +474,14 @@ klog "v72: done - try ssh root@192.168.1.2 (and 192.168.2.1)"
 # and set every builtin policy to ACCEPT, then commit to the kernel.
 FF=/sbin/fwflush
 if [ -x "$FF" ]; then
-	"$FF" >/dev/kmsg 2>&1
-	klog "v73: fwflush rc=$? - all tables flushed"
-	# verify no listener-level drop: dump chains via fwflush verbose if available
+	_ffout=$("$FF" 2>&1); _ffrc=$?
+	klog "v74: fwflush rc=$_ffrc out=$(echo "$_ffout" | head -c 300 | tr '\n' ';')"
+	# second pass after a short delay (catch rules re-added by lingering cspd)
+	sleep 2
+	_ffout2=$("$FF" 2>&1)
+	klog "v74: fwflush-2 out=$(echo "$_ffout2" | head -c 200 | tr '\n' ';')"
 else
-	klog "v73: fwflush NOT FOUND"
+	klog "v74: fwflush NOT FOUND"
 fi
 # Re-respawn dropbear AFTER the flush so nothing re-adds rules on top
 pkill dropbear 2>/dev/null
@@ -487,11 +490,11 @@ sleep 1
 sleep 2
 /usr/sbin/dropbear -F -E -p 2222 >>/dev/kmsg 2>&1 &
 sleep 2
-klog "v73: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 120 | tr '\n' ';')"
-klog "v73: listen22=$(grep ':0016' /proc/net/tcp 2>/dev/null | head -c 120 | tr '\n' ';')"
+klog "v74: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 120 | tr '\n' ';')"
+klog "v74: listen22=$(grep ':0016' /proc/net/tcp 2>/dev/null | head -c 120 | tr '\n' ';')"
 # keep flushing periodically in case anything re-installs rules
-(while true; do "$FF" >/dev/null 2>&1; sleep 20; done) &
-klog "v73: periodic fwflush loop armed; SSH should be reachable now"
+(while true; do "$FF" >/dev/null 2>&1; sleep 10; done) &
+klog "v74: periodic fwflush loop armed (10s); SSH should be reachable now"
 # did pc bring the datapath up?
 klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
