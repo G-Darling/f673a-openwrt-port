@@ -476,13 +476,13 @@ klog "v72: done - try ssh root@192.168.1.2 (and 192.168.2.1)"
 FF=/sbin/fwflush
 if [ -x "$FF" ]; then
 	_ffout=$("$FF" 2>&1); _ffrc=$?
-	klog "v77: fwflush rc=$_ffrc out=$(echo "$_ffout" | head -c 300 | tr '\n' ';')"
+	klog "v78: fwflush rc=$_ffrc out=$(echo "$_ffout" | head -c 300 | tr '\n' ';')"
 	# second pass after a short delay (catch rules re-added by lingering cspd)
 	sleep 2
 	_ffout2=$("$FF" 2>&1)
-	klog "v77: fwflush-2 out=$(echo "$_ffout2" | head -c 200 | tr '\n' ';')"
+	klog "v78: fwflush-2 out=$(echo "$_ffout2" | head -c 200 | tr '\n' ';')"
 else
-	klog "v77: fwflush NOT FOUND"
+	klog "v78: fwflush NOT FOUND"
 fi
 # Re-respawn dropbear AFTER the flush so nothing re-adds rules on top
 pkill dropbear 2>/dev/null
@@ -491,9 +491,9 @@ sleep 1
 sleep 2
 /usr/sbin/dropbear -F -E -p 2222 >>/dev/kmsg 2>&1 &
 sleep 2
-klog "v77: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 120 | tr '\n' ';')"
-klog "v77: listen22=$(grep ':0016' /proc/net/tcp 2>/dev/null | head -c 120 | tr '\n' ';')"
-# v77: v75+v76 fwflush (setsockopt, name="" fix) STILL produced zero open-port
+klog "v78: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 120 | tr '\n' ';')"
+klog "v78: listen22=$(grep ':0016' /proc/net/tcp 2>/dev/null | head -c 120 | tr '\n' ';')"
+# v78: v75+v76 fwflush (setsockopt, name="" fix) STILL produced zero open-port
 # windows (30x dense scan timeout) - either SET_REPLACE keeps failing for an
 # unknown ABI reason or fwflush never ran. Stop hand-rolling the kernel ABI:
 # cspd itself installs rules via system("iptables ...") from libfirewallcfapi,
@@ -511,19 +511,41 @@ vflush() {
 	done
 	"$VB/ebtables" -F >/dev/null 2>&1
 }
+# v78 DIAGNOSTIC: log EVERY vendor-tool invocation result into klog (reboot
+# at 90s preserves __log_buf for U-Boot mining via mine_v75.py).
+vflush() {
+	for _T in filter nat mangle raw security; do
+		_o=$("$VB/iptables" -t "$_T" -F 2>&1); _r=$?
+		klog "v78: ipt -t $_T -F rc=$_r out=$(echo "$_o" | head -c 100 | tr '\n' ';')"
+		"$VB/iptables" -t "$_T" -X >/dev/null 2>&1
+		for _C in INPUT FORWARD OUTPUT; do
+			"$VB/iptables" -t "$_T" -P "$_C" ACCEPT >/dev/null 2>&1
+		done
+	done
+	_o=$("$VB/ebtables" -F 2>&1); _r=$?
+	klog "v78: ebt -F rc=$_r out=$(echo "$_o" | head -c 100 | tr '\n' ';')"
+	# v78: dump what is LEFT in the filter table after the flush
+	klog "v78: post-flush ipt -t filter -S: $("$VB/iptables" -t filter -S 2>&1 | head -c 250 | tr '\n' ';')"
+	klog "v78: post-flush ipt -L: $("$VB/iptables" -L -n 2>&1 | head -c 250 | tr '\n' ';')"
+	klog "v78: post-flush ebt -L: $("$VB/ebtables" -L 2>&1 | head -c 250 | tr '\n' ';')"
+	# v78: does dropbear even listen? raw /proc/net/tcp :0016 = port 22
+	klog "v78: listen22=$(grep ':0016' /proc/net/tcp | head -c 80 | tr '\n' ';')"
+	klog "v78: ps=$(ps | grep -vE 'grep|ps$' | head -c 220 | tr '\n' ';')"
+}
 if [ -x "$VB/iptables" ]; then
 	vflush
-	klog "v77: vendor iptables/ebtables flush #1 done"
+	klog "v78: vendor flush #1 done"
 	sleep 2
 	vflush
-	klog "v77: flush #2 done"
+	klog "v78: flush #2 done - warm reboot in ~60s, mine logbuf then"
 else
-	klog "v77: vendor iptables NOT FOUND in $VB"
+	klog "v78: vendor iptables NOT FOUND in $VB"
+	klog "v78: VB contents: $(ls "$VB" | head -c 200 | tr '\n' ';')"
 fi
 # keep flushing periodically in case anything re-installs rules
-# (v77: vendor iptables/ebtables flush joined to the 10s loop)
+# (v78: vendor iptables/ebtables flush joined to the 10s loop)
 (while true; do "$FF" >/dev/null 2>&1; vflush >/dev/null 2>&1; sleep 10; done) &
-klog "v77: periodic fwflush+vendor flush loop armed (10s); SSH should be reachable now"
+klog "v78: periodic fwflush+vendor flush loop armed (10s); SSH should be reachable now"
 # did pc bring the datapath up?
 klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
