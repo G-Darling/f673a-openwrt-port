@@ -299,11 +299,12 @@ void _start(void) {
      * netok-poll variant correlates with "Attempted to kill init"
      * panic in the mined logbuf (PID1 died) - reverted to the
      * v60/v61-proven unconditional path while we debug pc. */
-/* v79d DIAGNOSTIC: warm reboot after 300s so __log_buf survives for U-Boot
- * mining. v79 (prod) chmod-ed vendor iptables but SSH STILL dropped - need
- * mined log to see if chmod took effect / iptables ran / rules remain.
- * TEMPORARY - revert to 24*3600 after diagnosis. */
-#define REBOOT_SECONDS (300)
+/* v81 PROD: v80 mined logbuf proved the root cause is ASYMMETRIC ROUTING:
+ * PC MAC 00:e0:4c:36:08:77 ARP=0x2 (complete) on br0, but 0x0 (incomplete)
+ * on sw; yet 192.168.1.1 + route 192.168.1.0/24 were on sw. SYN arrived via
+ * br0, SYN-ACK left via sw (no ARP) -> TCP timeout. v81 moves the gateway to
+ * br0. No more diagnostic reboot - stay up for the SSH session. */
+#define REBOOT_SECONDS (24*3600)
     for (i = 1; ; i++) {
         int st = 0;
         sys_nanosleep(3, 0);
