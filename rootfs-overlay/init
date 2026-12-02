@@ -189,11 +189,15 @@ done
 klog "loaded=[$OKLIST]"
 
 # ---------- bring up whatever appeared ----------
-# v39 IP POLICY CHANGE: only sw (the LAN switch netdev the PC is wired to)
-# and lo get 192.168.1.1. Assigning it to EVERY netdev made the kernel route
-# its own ping/ARP via idm0 (first route wins) where nothing answers.
+# v81 ROOT-CAUSE FIX (from v80 mined logbuf - DECISIVE):
+#   PC USB NIC 00:e0:4c:36:08:77 ARP=0x2 COMPLETE on br0 (rxP=119), but 0x0
+#   INCOMPLETE on sw. So the PC is physically wired to a br0/eth0-3 port,
+#   NOT to sw. v39 wrongly put 192.168.1.1 on sw+lo and the kernel chose
+#   "192.168.1.0/24 dev sw" as the return route: SYN came in via br0, the
+#   SYN-ACK left via sw where no ARP exists -> dropped -> TCP timeout, while
+#   ICMP happened to work. Fix: make br0 the PRIMARY home of 192.168.1.1/24
+#   so ingress and egress use the SAME interface.
 ip link set lo up 2>/dev/null
-ip addr add 192.168.1.1/24 dev lo 2>/dev/null
 for n in /sys/class/net/*; do
 	d=${n##*/}
 	[ "$d" = "lo" ] && continue
@@ -201,11 +205,22 @@ for n in /sys/class/net/*; do
 	ip link set "$d" up 2>/dev/null || ifconfig "$d" up 2>/dev/null
 	sleep 2
 	klog "UP $d st=$(cat /sys/class/net/$d/operstate 2>/dev/null)"
-	if [ "$d" = "sw" ]; then
-		ifconfig sw 192.168.1.1 netmask 255.255.255.0 2>/dev/null &&
-			klog "IP on sw ok"
-	fi
 done
+# v81: gateway IP on br0 (PC's real L2 domain). Do NOT put it on sw or lo:
+# either one makes the kernel pick a different egress than the SYN ingress.
+# br0 may be created later by cspd, so wait up to 12s for it here; the v81
+# config block after cspd (below) re-applies it unconditionally as backstop.
+for _b in 1 2 3 4 5 6; do
+	[ -e /sys/class/net/br0 ] && break
+	sleep 2
+done
+if [ -e /sys/class/net/br0 ]; then
+	ip link set br0 up 2>/dev/null
+	ifconfig br0 192.168.1.1 netmask 255.255.255.0 2>/dev/null &&
+		klog "v81: IP 192.168.1.1 on br0 OK (early)" || klog "v81: early IP on br0 failed rc=$?"
+else
+	klog "v81: br0 NOT YET present at early stage - will set after cspd"
+fi
 klog "routes: $(ip route 2>&1 | head -c 120 | tr '\n' ';')"
 
 # v38 net diagnostics: is TCP/ARP handled by the standard stack at all?
@@ -345,7 +360,7 @@ done
 # flags 0x6 forever, which the v63 netok check misread as "ARP complete" ->
 # residency granted while the datapath was still dead -> board never
 # warm-rebooted -> logbuf unminable (v63 silent-stuck, same trap as v62).
-ping -c 4 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
+ping -c 4 -W 1 -I br0 192.168.1.254 >/dev/null 2>&1
 sleep 2
 SW -listmac > /tmp/sw_mac2.txt 2>&1
 klog "sw-mac2: $(head -c 240 /tmp/sw_mac2.txt | tr '\n' ';')"
@@ -391,14 +406,17 @@ klog "pc out: $(head -c 300 /tmp/pc.out 2>/dev/null | tr '\n' ';')"
 klog "v67: netdevs=$(ls /sys/class/net 2>/dev/null | tr '\n' ',' | head -c 160)"
 klog "v67: ethx=$(for d in /sys/class/net/ETHx* /sys/class/net/ethx*; do [ -e "$d" ] && echo "${d##*/}"; done 2>/dev/null | tr '\n' ',' | head -c 100)"
 
-# v68 TOPOLOGY TEST: cspd built br0+eth0-3 (logbuf proof), but the IP lives on
-# sw. If the PC's physical jack is one of the eth ports inside br0, then the
-# sw route never sees its ARP. Give br0 its own subnet so PC can probe BOTH
-# paths in one boot: 192.168.1.1 (sw) vs 192.168.2.1 (br0).
-klog "v68: br0-pre=$(ip addr show br0 2>&1 | grep inet | head -c 80 | tr '\n' ';')"
+# v81 DECISIVE: br0 now exists (cspd built it). Make br0 the PRIMARY gateway
+# 192.168.1.1 - same interface the PC's SYN arrives on -> symmetric route.
+# Remove any stale 192.168.1.1 on sw/lo so the kernel cannot pick sw as egress.
+klog "v81: br0-pre=$(ip addr show br0 2>&1 | grep inet | head -c 80 | tr '\n' ';')"
+ip addr del 192.168.1.1/24 dev sw 2>/dev/null
+ip addr del 192.168.1.1/24 dev lo 2>/dev/null
 ip link set br0 up 2>/dev/null
-ifconfig br0 192.168.2.1 netmask 255.255.255.0 2>/dev/null &&
-	klog "v68: IP 192.168.2.1 on br0 OK" || klog "v68: IP on br0 FAILED rc=$?"
+ifconfig br0 192.168.1.1 netmask 255.255.255.0 2>/dev/null &&
+	klog "v81: PRIMARY 192.168.1.1 on br0 OK" || klog "v81: primary IP on br0 failed rc=$?"
+ip addr add 192.168.2.1/24 dev br0 2>/dev/null &&
+	klog "v81: secondary 192.168.2.1 on br0 OK" || klog "v81: secondary add failed rc=$?"
 klog "v68: br0-mac=$(cat /sys/class/net/br0/address 2>/dev/null)"
 klog "v68: br0-members=$(ls /sys/class/net/br0/brif 2>/dev/null | tr '\n' ',')"
 klog "v68: routes=$(ip route 2>&1 | head -c 220 | tr '\n' ';')"
@@ -458,14 +476,14 @@ sleep 2
 klog "v71: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 100 | tr '\n' ';')"
 (while true; do /sbin/fw3 flush >/dev/null 2>&1; sleep 15; done) &
 klog "v71: fw3 flush loop armed; system stays up (reboot disabled)"
-# v72: cspd's firewall likely ACCEPTs only its LAN subnet 192.168.1.0/24 on
-# br0 (our 2.1 = foreign subnet -> DROP; 1.1 on sw = WAN -> REJECT/RST).
-# Add a 192.168.1.x alias on br0 so the PC (192.168.1.254) lands in the
-# accepted LAN subnet. Use 1.2 (not 1.1) to avoid ARP clash with sw:
-ip addr add 192.168.1.2/24 dev br0 2>/dev/null
-klog "v72: br0 alias 192.168.1.2 rc=$?"
+# v81: br0 already IS 192.168.1.1 (primary). No need for a 1.2 alias - that
+# would give br0 two addresses in the same subnet and confuse source select.
 ping -c 2 -W 1 -I br0 192.168.1.254 >/dev/null 2>&1
-klog "v72: done - try ssh root@192.168.1.2 (and 192.168.2.1)"
+klog "v81: final-routes=$(ip route 2>&1 | grep -E '192.168.1|192.168.2' | tr '\n' ';')"
+klog "v81: br0-inet=$(ip addr show br0 2>&1 | grep inet | tr '\n' ';')"
+klog "v81: sw-inet=$(ip addr show sw 2>&1 | grep inet | tr '\n' ';')"
+klog "v81: arp-1.254=$(grep 192.168.1.254 /proc/net/arp 2>&1 | tr '\n' ';')"
+klog "v81: done - gateway is br0:192.168.1.1, PC 192.168.1.254 -> ssh root@192.168.1.1"
 # v73: ALL inbound TCP is DROPped even after fw3 flush + pkill cspd
 # (proved: ports 22/2222/23/80/54321/65534 all timeout while ping=100%).
 # cspd installs rules via libfirewallcfapi into kernel netfilter; killing
@@ -610,15 +628,16 @@ klog "v66: showcpumac=$(head -c 220 /tmp/v66_showcpu.txt | tr '\n' ';')"
 # also pin the PC MAC into the switch L2 table on the port that learned it
 SW -addmac 00:e0:4c:36:08:77 0 1 14 > /tmp/v66_addmac.txt 2>&1
 klog "v66: addmac=$(head -c 120 /tmp/v66_addmac.txt | tr '\n' ';')"
-# static ARP both ways so neither side needs dynamic resolution
-ip neigh replace 192.168.1.254 lladdr 00:e0:4c:36:08:77 dev sw nud permanent 2>/dev/null
+# v81: static ARP + ping on br0 (PC's real L2 domain). The old v66 code used
+# dev sw, which is exactly the wrong egress that caused the asymmetric route.
+ip neigh replace 192.168.1.254 lladdr 00:e0:4c:36:08:77 dev br0 nud permanent 2>/dev/null
 arp -s 192.168.1.254 00:e0:4c:36:08:77 2>/dev/null
-klog "v66: neigh=$(ip neigh show 192.168.1.254 2>&1 | head -c 110)"
-ping -c 4 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
+klog "v81: neigh=$(ip neigh show 192.168.1.254 2>&1 | head -c 110)"
+ping -c 4 -W 1 -I br0 192.168.1.254 >/dev/null 2>&1
 sleep 2
-klog "v66: net-sw=$(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s", $1,$2,$9,$10}')"
-klog "v66: arp=$(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 130 | tr '\n' ';')"
-ping -c 3 -W 1 -I sw 192.168.1.254 >/dev/null 2>&1
+klog "v81: net-br0=$(grep 'br0:' /proc/net/dev 2>/dev/null | sed 's/.*br0://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s", $1,$2,$9,$10}')"
+klog "v81: arp=$(cat /proc/net/arp 2>&1 | tail -n +2 | head -c 130 | tr '\n' ';')"
+ping -c 3 -W 1 -I br0 192.168.1.254 >/dev/null 2>&1
 # v64 netok: ONLY a dynamically-completed ARP entry counts. /proc/net/arp
 # flags: 0x2 = complete+dynamic, 0x6 = complete+permanent (static, useless -
 # v63's bug: permanent entries always looked "complete"). Exact match 0x2.
