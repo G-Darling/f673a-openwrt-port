@@ -1,0 +1,152 @@
+#!/bin/sh
+# 轻量 Web 管理页 - 纯 shell CGI，不依赖 ubus/lua/python
+# 放在 /www/cgi-bin/admin，通过 uhttpd 提供
+
+# ---- URL decode ----
+urldecode() {
+    printf '%s' "$1" | sed 's/+/ /g;s/%\([0-9A-Fa-f][0-9A-Fa-f]\)/\\\\\1/g' | while IFS= read -r line; do printf '%b' "$line"; done
+}
+
+# ---- HTML 头 ----
+html_head() {
+    echo "Content-Type: text/html; charset=utf-8"
+    echo "Cache-Control: no-cache"
+    echo ""
+    cat <<'HTML'
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>F673A 管理</title>
+<style>
+*{box-sizing:border-box}body{font-family:system-ui,Arial,sans-serif;margin:0;background:#f4f6f8;color:#222}
+header{background:#2c3e50;color:#fff;padding:14px 20px}header h1{margin:0;font-size:19px}
+nav{display:flex;flex-wrap:wrap;gap:6px;background:#34495e;padding:10px 20px}
+nav a{color:#ecf0f1;text-decoration:none;padding:6px 13px;border-radius:5px;font-size:14px}
+nav a:hover,nav a.on{background:#1abc9c;color:#fff}
+main{padding:20px;max-width:1000px;margin:auto}
+.card{background:#fff;border-radius:8px;padding:18px 20px;margin-bottom:16px;box-shadow:0 1px 4px rgba(0,0,0,.1)}
+.card h2{margin:0 0 12px;font-size:16px;color:#2c3e50;border-bottom:2px solid #1abc9c;padding-bottom:8px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:6px 10px;border-bottom:1px solid #eee}
+th{background:#f0f3f5;color:#555;width:150px}
+pre{background:#263238;color:#c3e88d;padding:12px;border-radius:5px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-all}
+.btn{display:inline-block;background:#1abc9c;color:#fff;border:none;padding:8px 16px;border-radius:5px;cursor:pointer;font-size:13px;text-decoration:none;margin:2px}
+.btn.danger{background:#e74c3c}.btn.blue{background:#3498db}
+input[type=text],input[type=password]{padding:7px;border:1px solid #ccc;border-radius:4px;width:220px}
+.ok{color:#27ae60;font-weight:bold}.warn{color:#e67e22;font-weight:bold}.bad{color:#c0392b;font-weight:bold}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:700px){.grid{grid-template-columns:1fr}}
+small{color:#888}
+</style></head><body>
+<header><h1>ZTE F673A · OpenWrt 管理面板</h1></header>
+<nav>
+<a href="/cgi-bin/admin?a=status" class="STATUS">系统状态</a>
+<a href="/cgi-bin/admin?a=network" class="NETWORK">网络</a>
+<a href="/cgi-bin/admin?a=process" class="PROCESS">进程</a>
+<a href="/cgi-bin/admin?a=service" class="SERVICE">服务控制</a>
+<a href="/cgi-bin/admin?a=terminal" class="TERMINAL">命令</a>
+</nav>
+<main>
+HTML
+}
+
+html_foot() {
+    echo "</main></body></html>"
+}
+
+nav_on() { echo "<style>.$1{background:#1abc9c;color:#fff}</style>"; }
+
+# ---- 动作 ----
+A=$(urldecode "${QUERY_STRING#a=}")
+case "$QUERY_STRING" in
+    a=*) A="${QUERY_STRING#a=}" ;;
+    *) A=status ;;
+esac
+
+html_head
+
+case "$A" in
+status)
+    nav_on STATUS
+    UPTIME=$(cat /proc/uptime 2>/dev/null | awk '{print $1}')
+    DAYS=$(awk -v u="$UPTIME" 'BEGIN{printf "%d",u/86400}')
+    HRS=$(awk -v u="$UPTIME" 'BEGIN{printf "%d",(u%86400)/3600}')
+    MINS=$(awk -v u="$UPTIME" 'BEGIN{printf "%d",(u%3600)/60}')
+    MEMT=$(awk '/MemTotal/{print $2}' /proc/meminfo)
+    MEMF=$(awk '/MemAvailable/{print $2}' /proc/meminfo)
+    MEMUSED=$(( (MEMT-MEMF) * 100 / MEMT ))
+    KERN=$(uname -a)
+    echo "<div class=card><h2>系统概览</h2><table>"
+    echo "<tr><th>主机名</th><td>F673A (OpenWrt)</td></tr>"
+    echo "<tr><th>内核</th><td>$KERN</td></tr>"
+    echo "<tr><th>运行时间</th><td>${DAYS}天 ${HRS}小时 ${MINS}分</td></tr>"
+    echo "<tr><th>内存</th><td>已用 ${MEMUSED}% (可用 $((MEMF/1024)) MB / 共 $((MEMT/1024)) MB)</td></tr>"
+    echo "</table></div>"
+    echo "<div class=grid>"
+    echo "<div class=card><h2>磁盘使用</h2><pre>$(df -h / 2>/dev/null)</pre></div>"
+    echo "<div class=card><h2>CPU 负载</h2><pre>$(cat /proc/loadavg 2>/dev/null)</pre></div>"
+    echo "</div>"
+    ;;
+network)
+    nav_on NETWORK
+    echo "<div class=card><h2>接口与 IP</h2><pre>$(ip -br addr 2>/dev/null || ifconfig -a 2>/dev/null)</pre></div>"
+    echo "<div class=card><h2>路由表</h2><pre>$(ip route 2>/dev/null)</pre></div>"
+    echo "<div class=grid>"
+    echo "<div class=card><h2>ARP/邻居</h2><pre>$(cat /proc/net/arp 2>/dev/null)</pre></div>"
+    echo "<div class=card><h2>网络流量</h2><pre>$(cat /proc/net/dev 2>/dev/null)</pre></div>"
+    echo "</div>"
+    ;;
+process)
+    nav_on PROCESS
+    echo "<div class=card><h2>进程列表</h2><pre>$(ps w 2>/dev/null | head -60)</pre></div>"
+    ;;
+service)
+    nav_on SERVICE
+    echo "<div class=card><h2>服务控制</h2><table>"
+    SSHD=$(ps | grep -c '[d]ropbear')
+    HTTPD=$(ps | grep -c '[u]httpd')
+    echo "<tr><th>SSH (dropbear)</th><td>$([ "$SSHD" -gt 0 ] && echo '<span class=ok>运行中</span>' || echo '<span class=bad>已停止</span>') <a class='btn blue' href='/cgi-bin/admin?a=sshstart'>启动</a><a class='btn danger' href='/cgi-bin/admin?a=sshstop'>停止</a></td></tr>"
+    echo "<tr><th>Web (uhttpd)</th><td>$([ "$HTTPD" -gt 0 ] && echo '<span class=ok>运行中</span>' || echo '<span class=bad>已停止</span>')</td></tr>"
+    echo "</table>"
+    echo "<h3>系统操作</h3>"
+    echo "<a class='btn' href='/cgi-bin/admin?a=status'>刷新状态</a>"
+    echo "</div>"
+    ;;
+terminal)
+    nav_on TERMINAL
+    echo "<div class=card><h2>快速命令</h2>"
+    echo "<form method=get action='/cgi-bin/admin'><input type=hidden name=a value=cmd>"
+    echo "命令: <input type=text name=c placeholder='如: uptime'><input type=submit class=btn value='执行'></form>"
+    echo "<small>仅允许只读诊断命令（白名单）</small></div>"
+    ;;
+cmd)
+    nav_on TERMINAL
+    C=$(urldecode "${QUERY_STRING#*c=}")
+    echo "<div class=card><h2>命令执行</h2>"
+    ALLOWED="uptime|date|uname -a|cat /proc/meminfo|ip route|ip addr|ifconfig|df -h|free|ps|cat /proc/loadavg|hostname"
+    OK=0
+    for x in $ALLOWED; do [ "$C" = "$x" ] && OK=1; done
+    if [ "$OK" = 1 ]; then
+        echo "<p>命令: <code>$C</code></p><pre>$(eval "$C" 2>&1)</pre>"
+    else
+        echo "<p class=warn>命令不在白名单内：$C</p>"
+    fi
+    echo "<a class=btn href='/cgi-bin/admin?a=terminal'>返回</a></div>"
+    ;;
+sshstop)
+    nav_on SERVICE
+    killall dropbear 2>/dev/null
+    echo "<div class=card><h2>SSH 已停止</h2><p class=warn>dropbear 已关闭，如需恢复请从串口或用 Web 启动。</p>"
+    echo "<a class='btn blue' href='/cgi-bin/admin?a=sshstart'>重新启动 SSH</a></div>"
+    ;;
+sshstart)
+    nav_on SERVICE
+    /usr/sbin/dropbear -F -E -p 22 >/dev/null 2>&1 &
+    sleep 1
+    echo "<div class=card><h2>SSH 启动指令已发出</h2><pre>$(ps | grep '[d]ropbear' || echo '未检测到进程')</pre></div>"
+    ;;
+*)
+    nav_on STATUS
+    echo "<div class=card><h2>未知动作</h2><p>action=$A</p></div>"
+    ;;
+esac
+
+html_foot
