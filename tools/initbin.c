@@ -299,10 +299,10 @@ void _start(void) {
      * netok-poll variant correlates with "Attempted to kill init"
      * panic in the mined logbuf (PID1 died) - reverted to the
      * v60/v61-proven unconditional path while we debug pc. */
-/* v71: warm reboot DISABLED (was 240). The system must stay up now that
- * the kernel1-slot boot path works; logbuf mining no longer needs the
- * periodic reboot and a stable uptime is required for SSH access. */
-#define REBOOT_SECONDS (24 * 3600)
+/* v78 DIAGNOSTIC build: warm reboot after 90s (DRAM preserved -> __log_buf
+ * survives in U-Boot RAM for mine_v75.py mining). TEMPORARY - revert to
+ * 24*3600 once the firewall root cause is identified from the mined log. */
+#define REBOOT_SECONDS (90)
     for (i = 1; ; i++) {
         int st = 0;
         sys_nanosleep(3, 0);
