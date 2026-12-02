@@ -503,13 +503,15 @@ chmod +x "$VB"/iptables "$VB"/ebtables 2>/dev/null
 klog "v79: chmod iptables=$([ -x "$VB/iptables" ] && echo ok || echo FAIL) ebtables=$([ -x "$VB/ebtables" ] && echo ok || echo FAIL)"
 vflush() {
 	for _T in filter nat mangle raw security; do
-		"$VB/iptables" -t "$_T" -F >/dev/null 2>&1
+		_o=$("$VB/iptables" -t "$_T" -F 2>&1); _r=$?
+		[ -n "$_o" ] && klog "v79d: ipt -t $_T -F rc=$_r out=$(echo "$_o" | head -c 100 | tr '\n' ';')"
 		"$VB/iptables" -t "$_T" -X >/dev/null 2>&1
 		for _C in INPUT FORWARD OUTPUT; do
 			"$VB/iptables" -t "$_T" -P "$_C" ACCEPT >/dev/null 2>&1
 		done
 	done
-	"$VB/ebtables" -F >/dev/null 2>&1
+	_o=$("$VB/ebtables" -F 2>&1); _r=$?
+	[ -n "$_o" ] && klog "v79d: ebt -F rc=$_r out=$(echo "$_o" | head -c 100 | tr '\n' ';')"
 }
 if [ -x "$VB/iptables" ]; then
 	_o=$("$VB/iptables" -t filter -F 2>&1); _r=$?
@@ -519,6 +521,10 @@ if [ -x "$VB/iptables" ]; then
 	sleep 2
 	vflush
 	klog "v79: flush #2 done; remaining rules: $("$VB/iptables" -t filter -S 2>&1 | head -c 250 | tr '\n' ';')"
+	# v79d one-shot: full post-flush state for U-Boot logbuf mining
+	klog "v79d: FILTER-S=$("$VB/iptables" -t filter -S 2>&1 | head -c 400 | tr '\n' ';')"
+	klog "v79d: listen22=$(grep ':0016' /proc/net/tcp 2>/dev/null | head -c 80 | tr '\n' ';')"
+	klog "v79d: v=$(cat /etc/banner 2>/dev/null | head -c 40 | tr '\n' ' ') cspd=$(ps | grep -v grep | grep -c cspd)"
 else
 	klog "v79: vendor iptables NOT FOUND in $VB"
 fi
