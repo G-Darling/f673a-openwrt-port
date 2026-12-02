@@ -299,11 +299,11 @@ void _start(void) {
      * netok-poll variant correlates with "Attempted to kill init"
      * panic in the mined logbuf (PID1 died) - reverted to the
      * v60/v61-proven unconditional path while we debug pc. */
-/* v79: warm reboot back to DISABLED. v78b's logbuf mining identified the
- * root cause: vendor iptables/ebtables lacked the exec bit (CI mode 100644)
- * -> rc=126 Permission denied on every flush attempt since v69. v79 chmods
- * them in init. Stable uptime required for SSH access. */
-#define REBOOT_SECONDS (24 * 3600)
+/* v79d DIAGNOSTIC: warm reboot after 300s so __log_buf survives for U-Boot
+ * mining. v79 (prod) chmod-ed vendor iptables but SSH STILL dropped - need
+ * mined log to see if chmod took effect / iptables ran / rules remain.
+ * TEMPORARY - revert to 24*3600 after diagnosis. */
+#define REBOOT_SECONDS (300)
     for (i = 1; ; i++) {
         int st = 0;
         sys_nanosleep(3, 0);
