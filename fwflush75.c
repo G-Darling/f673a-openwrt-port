@@ -1,5 +1,5 @@
 /*
- * fwflush v75 - flush all iptables tables/chains WITHOUT libip4tc.
+ * fwflush v76 - flush all iptables tables/chains WITHOUT libip4tc.
  *
  * v74 root cause: OpenWrt 25.12.6 ships firewall4/nftables - there is NO
  * libip4tc.so.2 in the rootfs, so v74's dlopen() silently failed and the
@@ -104,8 +104,14 @@ static int build_entry(unsigned char *p, unsigned int verdict)
 	/* counters zeroed */
 	/* xt_check_entry_offsets requires u.target_size == next_offset - target_offset */
 	t->target_size = (unsigned short)(ENTRY_SIZE - sizeof(struct ipt_entry)); /* 36 */
-	memcpy(t->name, "standard", 9);
+	/* XT_STANDARD_TARGET is the EMPTY STRING "" in the kernel UAPI, NOT
+	 * "standard"! check_underflow() does strcmp(name, XT_STANDARD_TARGET)
+	 * and rejects anything else with -EINVAL. v75 filled "standard" (bug),
+	 * so every SET_REPLACE failed and the flush silently did nothing. */
+	memset(t->name, 0, sizeof(t->name));
 	t->revision = 0;
+	/* verdict stored as -NF_ACCEPT-1 == -2; kernel check_underflow computes
+	 * -verdict-1 == NF_ACCEPT(1) -> accepted. */
 	*v = verdict;
 	return 0;
 }
@@ -123,7 +129,7 @@ static int flush_table(int fd, const char *table)
 	memset(&info, 0, sizeof(info));
 	strncpy(info.name, table, sizeof(info.name) - 1);
 	if (getsockopt(fd, IPPROTO_IP, IPT_SO_GET_INFO, &info, &sz) != 0) {
-		printf("fwflush75: %s: no table (errno=%d) - skip\n", table, errno);
+		printf("fwflush76: %s: no table (errno=%d) - skip\n", table, errno);
 		return -1;
 	}
 
@@ -156,11 +162,11 @@ static int flush_table(int fd, const char *table)
 	rc = setsockopt(fd, IPPROTO_IP, IPT_SO_SET_REPLACE, repl,
 			(socklen_t)(sizeof(*repl) + size));
 	if (rc == 0) {
-		printf("fwflush75: %s: flushed %d rules -> policy ACCEPT (%u bytes) OK\n",
+		printf("fwflush76: %s: flushed %d rules -> policy ACCEPT (%u bytes) OK\n",
 		       table, info.num_entries, (unsigned int)size);
 	} else {
-		printf("fwflush75: %s: SET_REPLACE errno=%d (num_entries=%u size=%u)\n",
-		       table, errno, info.num_entries, info.size);
+		printf("fwflush76: %s: SET_REPLACE errno=%d (num_entries=%u size=%u valid_hooks=%#x)\n",
+		       table, errno, info.num_entries, info.size, info.valid_hooks);
 	}
 	free(repl);
 	free(cnt);
@@ -174,7 +180,7 @@ int main(int argc, char **argv)
 	int i, rc = 0;
 
 	if (fd < 0) {
-		printf("fwflush75: socket failed errno=%d\n", errno);
+		printf("fwflush76: socket failed errno=%d\n", errno);
 		return 2;
 	}
 	if (argc > 1) {
@@ -185,6 +191,6 @@ int main(int argc, char **argv)
 			if (flush_table(fd, tables[i]) < 0) rc = 1;
 	}
 	close(fd);
-	printf("fwflush75: done rc=%d\n", rc);
+	printf("fwflush76: done rc=%d\n", rc);
 	return rc;
 }
