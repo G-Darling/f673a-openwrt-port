@@ -39,7 +39,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mtd-utils python3 python3-pip openssl gcc-arm-linux-gnueabi zstd
 
-      - name: Build fwflush v75 (musl soft-float ARM, pure setsockopt, no libip4tc)
+      - name: Build fwflush v76 (musl soft-float ARM, pure setsockopt, no libip4tc)
         run: |
           set -e
           # v74 root cause: OpenWrt 25.12.6 has NO libip4tc.so.2 in the rootfs
@@ -64,12 +64,12 @@ jobs:
           if grep -q 'ld-linux' rootfs-overlay/sbin/fwflush; then
             echo 'ERROR: fwflush still glibc!'; exit 1
           fi
-          # v75 must NOT reference libip4tc (pure setsockopt) and must mention
-          # fwflush75 + the SO_SET_REPLACE markers so we can tell versions apart
+          # v76 must NOT reference libip4tc (pure setsockopt) and must mention
+          # fwflush76 + the SO_SET_REPLACE markers so we can tell versions apart
           if strings rootfs-overlay/sbin/fwflush | grep -q 'libip4tc'; then
             echo 'ERROR: fwflush still references libip4tc!'; exit 1
           fi
-          strings rootfs-overlay/sbin/fwflush | grep -E 'ld-musl|fwflush75|SET_REPLACE' | head
+          strings rootfs-overlay/sbin/fwflush | grep -E 'ld-musl|fwflush76|SET_REPLACE' | head
           ls -l rootfs-overlay/sbin/fwflush
 
       - name: Download base rootfs
