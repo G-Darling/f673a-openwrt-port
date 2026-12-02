@@ -298,6 +298,20 @@ klog "v68 heartbeat daemon started"
 ) &
 klog "dropbear keepalive daemon started"
 
+# v82: Web admin (uhttpd) keepalive - lightweight shell-CGI management page at
+# /cgi-bin/admin. uhttpd is NOT started by procd on this vendor-based image,
+# so keep it alive here (same pattern as dropbear). Bind IPv4 only: this
+# 4.19 vendor kernel has no usable IPv6, so the stock config's [::]:80 entry
+# makes uhttpd fail with "No sockets bound".
+(
+	while :; do
+		pgrep uhttpd >/dev/null 2>&1 || \
+			/usr/sbin/uhttpd -f -h /www -p 0.0.0.0:80 /www/cgi-bin/admin >>/dev/kmsg 2>&1 &
+		sleep 15
+	done
+) &
+klog "v82: uhttpd keepalive daemon started (web admin on :80)"
+
 # v40 DECISIVE net probes: physical carrier + rx counters on sw.
 # carrier=1 means PHY link is up; sw rx-packets>0 means ARP requests
 # from the PC actually REACH the NIC (then the problem is stack config).
@@ -687,6 +701,20 @@ while :; do
 			: > /tmp/netok
 			klog "netok: dynamic ARP complete (0x2) in liveness loop - residency flag written"
 		fi
+	fi
+	# v81 SELF-HEAL every ~30s: keep 192.168.1.1 ONLY on br0. If a respawned
+	# cspd re-added it to sw/lo, the kernel would again pick sw as egress and
+	# break SSH. Strip those and re-pin the PC ARP to br0.
+	if [ $((i % 10)) -eq 0 ]; then
+		if ip addr show sw 2>/dev/null | grep -q '192.168.1.1'; then
+			ip addr del 192.168.1.1/24 dev sw 2>/dev/null
+			klog "v81: self-heal - removed stray 192.168.1.1 from sw"
+		fi
+		if ! ip addr show br0 2>/dev/null | grep -q '192.168.1.1'; then
+			ifconfig br0 192.168.1.1 netmask 255.255.255.0 2>/dev/null
+			klog "v81: self-heal - restored 192.168.1.1 on br0"
+		fi
+		ip neigh replace 192.168.1.254 lladdr 00:e0:4c:36:08:77 dev br0 nud permanent 2>/dev/null
 	fi
 	i=$((i + 1))
 	sleep 3
