@@ -476,13 +476,13 @@ klog "v72: done - try ssh root@192.168.1.2 (and 192.168.2.1)"
 FF=/sbin/fwflush
 if [ -x "$FF" ]; then
 	_ffout=$("$FF" 2>&1); _ffrc=$?
-	klog "v76: fwflush rc=$_ffrc out=$(echo "$_ffout" | head -c 300 | tr '\n' ';')"
+	klog "v77: fwflush rc=$_ffrc out=$(echo "$_ffout" | head -c 300 | tr '\n' ';')"
 	# second pass after a short delay (catch rules re-added by lingering cspd)
 	sleep 2
 	_ffout2=$("$FF" 2>&1)
-	klog "v76: fwflush-2 out=$(echo "$_ffout2" | head -c 200 | tr '\n' ';')"
+	klog "v77: fwflush-2 out=$(echo "$_ffout2" | head -c 200 | tr '\n' ';')"
 else
-	klog "v76: fwflush NOT FOUND"
+	klog "v77: fwflush NOT FOUND"
 fi
 # Re-respawn dropbear AFTER the flush so nothing re-adds rules on top
 pkill dropbear 2>/dev/null
@@ -491,11 +491,39 @@ sleep 1
 sleep 2
 /usr/sbin/dropbear -F -E -p 2222 >>/dev/kmsg 2>&1 &
 sleep 2
-klog "v76: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 120 | tr '\n' ';')"
-klog "v76: listen22=$(grep ':0016' /proc/net/tcp 2>/dev/null | head -c 120 | tr '\n' ';')"
+klog "v77: dropbear-ps=$(ps 2>&1 | grep -v grep | grep -w dropbear | head -c 120 | tr '\n' ';')"
+klog "v77: listen22=$(grep ':0016' /proc/net/tcp 2>/dev/null | head -c 120 | tr '\n' ';')"
+# v77: v75+v76 fwflush (setsockopt, name="" fix) STILL produced zero open-port
+# windows (30x dense scan timeout) - either SET_REPLACE keeps failing for an
+# unknown ABI reason or fwflush never ran. Stop hand-rolling the kernel ABI:
+# cspd itself installs rules via system("iptables ...") from libfirewallcfapi,
+# so the VENDOR iptables/ebtables binaries (glibc-2.26 soft-float, same
+# toolchain, deps libcommfun/libsha256/libgcc_s/libc all in $VB) run natively
+# in this rootfs and are ABI-exact with the vendor 4.19 kernel. Flush with
+# the vendor tools instead of / on top of fwflush:
+vflush() {
+	for _T in filter nat mangle raw security; do
+		"$VB/iptables" -t "$_T" -F >/dev/null 2>&1
+		"$VB/iptables" -t "$_T" -X >/dev/null 2>&1
+		for _C in INPUT FORWARD OUTPUT; do
+			"$VB/iptables" -t "$_T" -P "$_C" ACCEPT >/dev/null 2>&1
+		done
+	done
+	"$VB/ebtables" -F >/dev/null 2>&1
+}
+if [ -x "$VB/iptables" ]; then
+	vflush
+	klog "v77: vendor iptables/ebtables flush #1 done"
+	sleep 2
+	vflush
+	klog "v77: flush #2 done"
+else
+	klog "v77: vendor iptables NOT FOUND in $VB"
+fi
 # keep flushing periodically in case anything re-installs rules
-(while true; do "$FF" >/dev/null 2>&1; sleep 10; done) &
-klog "v76: periodic fwflush loop armed (10s); SSH should be reachable now"
+# (v77: vendor iptables/ebtables flush joined to the 10s loop)
+(while true; do "$FF" >/dev/null 2>&1; vflush >/dev/null 2>&1; sleep 10; done) &
+klog "v77: periodic fwflush+vendor flush loop armed (10s); SSH should be reachable now"
 # did pc bring the datapath up?
 klog "pc-net: $(grep 'sw:' /proc/net/dev 2>/dev/null | sed 's/.*sw://' | awk '{printf "rxB=%s rxP=%s txB=%s txP=%s ", $1,$2,$9,$10}') carrier=$(cat /sys/class/net/sw/carrier 2>/dev/null)"
 klog "pc-port: $(SW -showport 2>/dev/null | head -c 200 | tr '\n' ';')"
