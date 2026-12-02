@@ -39,11 +39,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mtd-utils python3 python3-pip openssl gcc-arm-linux-gnueabi zstd
 
-      - name: Build fwflush (musl soft-float ARM, matches target OpenWrt 25.12.6)
+      - name: Build fwflush v75 (musl soft-float ARM, pure setsockopt, no libip4tc)
         run: |
           set -e
-          # glibc-built fwflush cannot dlopen the target's MUSL libip4tc.so.2.
-          # Use the official OpenWrt SDK musl cross-compiler instead.
+          # v74 root cause: OpenWrt 25.12.6 has NO libip4tc.so.2 in the rootfs
+          # (firewall4/nftables era), so dlopen("libip4tc.so.2") failed silently
+          # and cspd INPUT DROP rules survived. v75 talks to the in-kernel
+          # legacy iptables API with raw setsockopt (IPT_SO_GET_INFO /
+          # IPT_SO_SET_REPLACE) - zero userspace library dependency.
           SDK=openwrt-sdk.tar.zst
           curl -fsSL -o "$SDK" \
             https://downloads.openwrt.org/releases/25.12.6/targets/bcm53xx/generic/openwrt-sdk-25.12.6-bcm53xx-generic_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst
@@ -52,7 +55,7 @@ jobs:
           [ -n "$CC" ] || CC=$(find sdk -type f -name '*-linux-muslgnueabi-gcc' | head -1)
           echo "using CC=$CC"
           [ -n "$CC" ] || { echo 'ERROR: no musl cross gcc found'; exit 1; }
-          "$CC" -Os fwflush.c -o rootfs-overlay/sbin/fwflush
+          "$CC" -Os fwflush75.c -o rootfs-overlay/sbin/fwflush
           STRIP=$(find sdk -type f -name 'arm-openwrt-linux*-strip' | head -1)
           "$STRIP" rootfs-overlay/sbin/fwflush 2>/dev/null || true
           chmod 755 rootfs-overlay/sbin/fwflush
@@ -61,7 +64,12 @@ jobs:
           if grep -q 'ld-linux' rootfs-overlay/sbin/fwflush; then
             echo 'ERROR: fwflush still glibc!'; exit 1
           fi
-          strings rootfs-overlay/sbin/fwflush | grep -E 'ld-musl|libip4tc' | head
+          # v75 must NOT reference libip4tc (pure setsockopt) and must mention
+          # fwflush75 + the SO_SET_REPLACE markers so we can tell versions apart
+          if strings rootfs-overlay/sbin/fwflush | grep -q 'libip4tc'; then
+            echo 'ERROR: fwflush still references libip4tc!'; exit 1
+          fi
+          strings rootfs-overlay/sbin/fwflush | grep -E 'ld-musl|fwflush75|SET_REPLACE' | head
           ls -l rootfs-overlay/sbin/fwflush
 
       - name: Download base rootfs
